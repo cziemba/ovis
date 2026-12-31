@@ -31,7 +31,7 @@ const talks = { asked: fc.integer({ min: 0, max: 2 }), answered: fc.integer({ mi
 test("a page of an omp chat is no longer than it has to be, and who has it open is told only what is new, also where a message follows what omp noted of the tokens (#8993)", async () => {
   await fc.assert(fc.asyncProperty(fc.array(fc.record(talks), { minLength: 60, maxLength: 90 }), fc.array(fc.oneof({ weight: 4, arbitrary: fc.record(talks) }, fc.record({ ...talks, left: fc.integer({ min: 1, max: 80 }) })), { minLength: 1, maxLength: 6 }), async (first: Talks[], then: Talks[]) => {
     const path = join(root, `2026-12-31T10-00-00-000Z_${++runs}.jsonl`), said: { text: string; before: string }[] = [];
-    let text = "", lines = 0, parent = "";
+    let text = "", lines = 0, parent = "", kept = 0;
     const line = (more: object): string => { const id = `e${lines++}`; text += `${JSON.stringify({ id, parentId: parent, timestamp: new Date(1_800_000_000_000 + lines * 1_000).toISOString(), ...more })}\n`; return id; };
     const says = (role: string, words: string, notes: number, isBehind: boolean): void => {
       said.push({ text: words, before: parent });
@@ -43,6 +43,7 @@ test("a page of an omp chat is no longer than it has to be, and who has it open 
       const from = Math.max(0, said.length - 2 * left);
       parent = said[from]?.before ?? parent;
       said.length = from;
+      kept = Math.min(kept, from);
       says("user", `Question ${lines}`, asked, isBehind);
       says("assistant", `Answer ${lines}. ${"Some words of it. ".repeat(400)}`, answered, isBehind);
     };
@@ -57,12 +58,14 @@ test("a page of an omp chat is no longer than it has to be, and who has it open 
     const newest = (await records.read(path))!;
     expect(Number(newest.before)).toBeGreaterThan(Buffer.byteLength(text) - 256 * 1024);
     expect(await all()).toEqual(wanted());
-    const known = said.length, isOn = then.every(({ left }) => left === undefined);
+    const known = kept = said.length, isOn = then.every(({ left }) => left === undefined);
     text = "";
     for (const one of then) go(one);
     appendFileSync(path, text);
     const next = await records.read(path, { after: newest.after });
     if (isOn) expect(told(next)).toEqual(wanted(known));
+    // some of what the open chat shows is out: it has to be read afresh
+    if (kept < known) expect(next).toBeNull();
     expect(await all()).toEqual(wanted());
     rmSync(path);
   }), { numRuns: 30, examples: [

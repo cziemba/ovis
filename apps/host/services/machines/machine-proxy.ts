@@ -3,9 +3,9 @@ import { fromSdkCaller, SDK_CLIENT_HEADER } from "../../../../packages/protocol/
 import type { MachineManager } from "./machines.ts";
 import type { MachineEventDocument } from "./machine-events.ts";
 import { slowMachinePath, type ForwardKind } from "./machine-routing.ts";
-import { FILE_POLICY, pagePolicy } from "../files/file-view.ts";
+import { FILE_POLICY, pagePolicy, type UntilEnds } from "../files/file-view.ts";
 import { snapshotWithoutHiddenTokens } from "../../herdr-host/herdr-sidebar.ts";
-import { isJsonObject, jsonResponse, scrubAbsolutePaths } from "../../platform/http.ts";
+import { ending, isJsonObject, jsonResponse, scrubAbsolutePaths } from "../../platform/http.ts";
 import { parseJson, readCapped, REMOTE_LIMITS, RemoteResponseInvalid, RemoteResponseTooLarge } from "../../platform/remote-json.ts";
 import { answerCode, PC_UPDATE_REQUIRED, tooOldToMove } from "./remote-move.ts";
 
@@ -52,11 +52,13 @@ interface ForwardRequest {
   readonly readOnly: boolean;
   readonly owner: boolean;
   readonly herdrSidebar: MachineEventDocument["herdrSidebar"];
+  /** the right of whoever asks: a file on its way through stops with it */
+  readonly until?: UntilEnds | undefined;
 }
 
 /** Forward a registered machine endpoint. Only an active request can hurry a disconnected PC's reconnect. */
 export async function forwardMachineRequest(manager: Pick<MachineManager, "endpoint" | "retryNow" | "trackTerminal" | "refreshAfterMove" | "moveOfferSoon" | "list">, input: ForwardRequest): Promise<Response> {
-  const { request, url, path, id, kind, readOnly, owner, herdrSidebar } = input;
+  const { request, url, path, id, kind, readOnly, owner, herdrSidebar, until } = input;
   const movePath = kind === "move";
   const accountRecords = kind === "account-records";
   // A passive roster read (a watching device's, the passive route, or `?passive=1`) is asked of the PC's passive
@@ -86,11 +88,13 @@ export async function forwardMachineRequest(manager: Pick<MachineManager, "endpo
   const abort = new AbortController();
   if (path === "fs/file") {
     // a file (a video, say) streams through, with its ranges, never held here; it can play for longer than any
-    // request timeout
+    // request timeout, but no longer than whoever asked for it may see it
     const range = request.headers.get("range");
     if (range) headers.set("range", range);
+    const release = until?.(() => abort.abort());
+    let streams = false;
     try {
-      const response = await fetch(`${endpoint.url}/api/${path}${url.search}`, { method: request.method, headers, redirect: "error", signal: request.signal });
+      const response = await fetch(`${endpoint.url}/api/${path}${url.search}`, { method: request.method, headers, redirect: "error", signal: AbortSignal.any([request.signal, abort.signal]) });
       const passed = new Headers({ "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
       for (const name of ["content-type", "content-length", "content-range", "accept-ranges", "content-disposition"]) {
         const value = response.headers.get(name);
@@ -115,16 +119,23 @@ export async function forwardMachineRequest(manager: Pick<MachineManager, "endpo
         passed.delete("content-length");
         return new Response(scrubbed, { status: response.status, headers: passed });
       }
-      return new Response(response.body, { status: response.status, headers: passed });
+      if (!release || !response.body) return new Response(response.body, { status: response.status, headers: passed });
+      streams = true;
+      return new Response(ending(response.body, release), { status: response.status, headers: passed });
     } catch (error) { return transportFailure(id, path, error); }
+    finally { if (!streams) release?.(); }
   }
   // A watching device gets a plan card as the PC's screen shows it, never Claude's plan file:
   // the PC is asked for that (`plan=0`), and a PC that ignores the ask loses the file here.
   const watchedPrompt = readOnly && path === "pane/prompt";
   const target = new URL(`${endpoint.url}/api/${passiveRoster ? "session/passive" : path}${url.search}`);
   if (watchedPrompt) target.searchParams.set("plan", "0");
-  // nor a browser panel's page: only who holds it and what was done there (packages/protocol/browser-control.ts)
-  if (readOnly && /^browser-panels\/[^/]+\/control$/.test(path)) target.searchParams.set("frame", "0");
+  // nor a browser panel's page: only who holds it and what was done there (packages/protocol/browser-control.ts).
+  // An older PC knows only how to leave the picture out
+  if (readOnly && /^browser-panels\/[^/]+\/control$/.test(path)) {
+    target.searchParams.set("frame", "0");
+    target.searchParams.set("watches", "1");
+  }
   // nor has it the PC run its shell profile again: the PC sees this server's full token, not the watch
   if (readOnly && (path === "agent-catalog" || path === "agents")) {
     target.searchParams.delete("recheck");

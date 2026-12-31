@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { lab, rgb } from "./colorMath.ts";
 import type { ScreenCell, ScreenLine } from "./terminalScreen.ts";
 import { DEFAULT_DARK_ANSI } from "./ghostty/ansiPalette.ts";
-import { cellStyle, columnAt, contrastRatio, dimmedColor, paletteColor, readableColor, rowHtml, webLinkAt, wideGridKey, wideGrids } from "./terminalFold.ts";
+import { cellStyle, columnAt, contrastRatio, dimmedColor, paletteColor, readableColor, rowHtml, webLinkAt } from "./terminalFold.ts";
 
 interface Cell { chars: string; width?: number; fg?: number; bg?: number; bgRgb?: number; bold?: boolean; dim?: boolean; inverse?: boolean }
 
@@ -89,6 +89,12 @@ describe("the folded view of a mirrored grid", () => {
     expect(webLinkAt(text, text.length - 1)?.url).toBe("http://x.y");
     const wiki = "(see https://en.wikipedia.org/wiki/Function_(mathematics)).";
     expect(webLinkAt(wiki, 10)?.url).toBe("https://en.wikipedia.org/wiki/Function_(mathematics)");
+    const korean = "see http://localhost:3000에서 and https://a.kr/pull/7907에서";
+    expect(webLinkAt(korean, korean.indexOf("localhost"))).toEqual({ url: "http://localhost:3000", start: 4, end: 25 });
+    expect(webLinkAt(korean, korean.indexOf("에서"))).toBeNull();
+    expect(webLinkAt(korean, korean.indexOf("7907"))?.url).toBe("https://a.kr/pull/7907");
+    const cjk = "https://a.jp/guide。次はhttps://b.jp/x";
+    expect(webLinkAt(cjk, cjk.indexOf("b.jp"))?.url).toBe("https://b.jp/x");
   });
 
   test("a folded row's character is found in its grid column, past wide glyphs and the cells they cover", () => {
@@ -100,6 +106,13 @@ describe("the folded view of a mirrored grid", () => {
   test("a folded row's character after a Kitty graphics placeholder is found in its grid column", () => {
     const row = line([{ chars: "\u{10eeee}\u0305\u0305" }, ...plain("ab")], 4);
     expect([0, 1, 2].map((offset) => columnAt(row, 4, offset, scratch))).toEqual([0, 1, 2]);
+  });
+
+  test("draws record and pause symbols with U+FE0E in folded rows and maps columns past them", () => {
+    const row = line([...plain("⏺ a ⏸ b")], 8);
+    expect(rowHtml(row, 8, {}, scratch)).toBe("\u23fa\ufe0e a \u23f8\ufe0e b");
+    // offsets account for the 2-code-unit drawn sequence of each symbol
+    expect([0, 1, 2, 3, 4, 5, 6, 7, 8].map((offset) => columnAt(row, 8, offset, scratch))).toEqual([0, 0, 1, 2, 3, 4, 4, 5, 6]);
   });
 
   test("a folded Kitty graphics placeholder under reverse video paints its neighbour's background", () => {
@@ -144,31 +157,6 @@ describe("the folded view of a mirrored grid", () => {
     // a write that filled the row: the cursor waits past the last column, and stands on the last cell
     expect(rowHtml(line(plain("abcde"), 5), 5, theme, scratch, 1, { x: 5, shape: "block" }))
       .toBe('abcd<span class="terminal-fold-cursor" style="background:#ff0000;color:#000000;">e</span>');
-  });
-
-  test("a pane stays wide for the menu while any terminal drawing it says so, and its listeners hear each change", () => {
-    const pane = wideGridKey("pc", "w1:p1");
-    const first = {};
-    const second = {};
-    let heard = 0;
-    const stop = wideGrids.subscribe(() => { heard++; });
-    try {
-      wideGrids.set(first, pane);
-      wideGrids.set(second, pane);
-      wideGrids.set(first, pane);
-      expect(heard).toBe(2);
-      wideGrids.set(first, null);
-      expect(wideGrids.snapshot().has(pane)).toBe(true);
-      wideGrids.set(second, wideGridKey("pc", "w1:p2"));
-      expect(wideGrids.snapshot().has(pane)).toBe(false);
-      wideGrids.set(second, null);
-      expect(wideGrids.snapshot().size).toBe(0);
-      expect(heard).toBe(5);
-    } finally {
-      stop();
-      wideGrids.set(first, null);
-      wideGrids.set(second, null);
-    }
   });
 
   test("readableColor and dimmedColor caches do not collide across background strings containing NUL", () => {

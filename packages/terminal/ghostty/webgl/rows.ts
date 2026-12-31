@@ -1,7 +1,7 @@
 import { cellPaint, keepsGlyphColor } from "../cellPaint.ts";
 import { isKittyPlaceholder } from "../domRows.ts";
-import { glyphBox, mayBePrivateUse } from "../glyphBox.ts";
-import type { DrawnRun, RendererFallback, RendererStyle } from "../renderer.ts";
+import { drawnGlyph, glyphBox, mayBePrivateUse } from "../glyphBox.ts";
+import type { RendererFallback, RendererStyle } from "../renderer.ts";
 import { sameRuns, type Grid, type RowSelection, type TextLayer } from "../textLayer.ts";
 import { STYLE_BOLD, STYLE_ITALIC, type GhosttyColors, type GhosttyRun } from "../vt.ts";
 import { MAX_WHEEL_ROWS, type WheelFrame } from "../wheelMotion.ts";
@@ -19,8 +19,6 @@ type Rgba = readonly [number, number, number, number];
 interface RowContent { readonly runs: readonly GhosttyRun[] | null; readonly from: number; readonly to: number; readonly hash: number }
 
 const sameContent = (a: RowContent, b: RowContent): boolean => a.from === b.from && a.to === b.to && sameRuns(a.runs, b.runs);
-/** the predicted-typing underline of terminal.css: 45% of the ink, 2 CSS pixels under the baseline */
-const PREDICTED_ALPHA = 0.45;
 const TRANSPARENT: Rgba = [0, 0, 0, 0];
 /** A colour glyph keeps its own pixels, including alpha (GLYPH_FRAGMENT). */
 const COLOUR_GLYPH_BACKGROUND: Rgba = [-1, -1, -1, 0];
@@ -111,7 +109,7 @@ export function rowHash(runs: readonly GhosttyRun[] | null, plainTextHash = text
   if (!runs) return 0;
   let h = plainTextHash;
   for (const run of runs) {
-    h = mixNumber(mixNumber(mixNumber(h, run.x), run.flags), (run as DrawnRun).predicted ? 1 : 0);
+    h = mixNumber(mixNumber(h, run.x), run.flags);
     h = mixNumber(mixText(mixText(h, run.fg ?? ""), run.bg ?? ""), run.cells.length);
   }
   return h | 0;
@@ -406,7 +404,7 @@ export function createGlRows(text: HTMLElement, host: GlHost, currentStyle: () =
     let runIndex = -1;
     for (const run of runs ?? []) {
       runIndex++;
-      const lines = cellLines(run.flags, (run as DrawnRun).predicted === true);
+      const lines = cellLines(run.flags);
       const bold = (run.flags & STYLE_BOLD) !== 0, italic = (run.flags & STYLE_ITALIC) !== 0;
       let selectedInk: boolean | undefined;
       let background: Rgba | null = null, foreground = TRANSPARENT, original: Rgba | null = null;
@@ -447,8 +445,9 @@ export function createGlRows(text: HTMLElement, host: GlHost, currentStyle: () =
           // cell, an icon drawn smaller on the baseline, and a wide glyph centred in its two cells, grown and widened
           // where its font draws it narrower than them; anything else, or a wide glyph wider than its cells, is clipped.
           // The atlas draws the glyph at that fit, so the row reads its slot texel for pixel
+          const drawn = drawnGlyph(cell.text);
           const fitted = cell.wide || mayBePrivateUse(cell.text);
-          const natural = fitted ? atlas.natural(cell.text, bold, italic) : 0;
+          const natural = fitted ? atlas.natural(drawn, bold, italic) : 0;
           const fit = fitted ? glyphBox(cell, natural / dpr, style.fontSize, grid.cellW) : null;
           let scaleX = 1, scaleY = 1;
           if (fit?.kind === "powerline") scaleX = (x1 - x0) / natural;
@@ -457,7 +456,7 @@ export function createGlRows(text: HTMLElement, host: GlHost, currentStyle: () =
           // an italic letter leans out of its advance (the ascender of a d over the next cell): the DOM rows draw a run's
           // text whole, so its slot keeps that ink and the row draws all of it. A fitted glyph is boxed to its cells
           const leans = italic && fit === null;
-          const glyph = atlas.glyph(cell.text, bold, italic, cells, scaleX, scaleY, leans);
+          const glyph = atlas.glyph(drawn, bold, italic, cells, scaleX, scaleY, leans);
           // the slot is the glyph's box at its fit, drawn on the row's baseline and, but for a leaning letter, clipped to
           // its cells as the DOM rows clip it: ink past the cell's rounded edge would cross into the next
           if (glyph) {
@@ -488,7 +487,7 @@ export function createGlRows(text: HTMLElement, host: GlHost, currentStyle: () =
         for (const kind of lines) {
           const { y, thickness } = lineGeometry(kind, height, baseline, dpr);
           over.push4(x0, y, x1 - x0, thickness);
-          over.push4(r, g, b, kind === "predicted" ? a * PREDICTED_ALPHA : a);
+          over.push4(r, g, b, a);
         }
       }
     }

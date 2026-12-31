@@ -1,7 +1,9 @@
 /* What the terminal's own elements need, in the old client and the new one (next/). The names in var() are the old client's:
    the new one gives them its values where it has a terminal. */
 /* The eight Powerline separators (U+E0A0-E0A3, U+E0B0-E0B3) cut from Symbols Nerd Font Mono
-   into a ~904 B subset, so prompts with Powerline separators never fetch the 1.23 MB icon font. */
+   into a ~860 B subset, so prompts with Powerline separators never fetch the 1.23 MB icon font.
+   A line of it is as high as one of JetBrains Mono (1.02 and 0.3 of the size): it stands first in
+   the terminal's list, and Safari 26 takes the height of a row from there, whatever the range says. */
 @font-face {
   font-family: "Ovis Powerline";
   src: url("./fonts/powerline-symbols.woff2") format("woff2");
@@ -73,6 +75,8 @@
   white-space: pre-wrap;
   word-break: keep-all;
   overflow-wrap: anywhere;
+  font-variant-ligatures: none;
+  font-feature-settings: "calt" 0, "liga" 0;
   text-spacing-trim: space-all;
   text-autospace: no-autospace;
   -webkit-user-select: text;
@@ -176,11 +180,6 @@
   background: transparent;
 }
 
-.pane-terminal .xterm .composition-echo {
-  background: var(--term-bg);
-  color: var(--term-fg);
-}
-
 /* the last lines, for a screen reader alone */
 .pane-terminal .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -231,8 +230,6 @@
   opacity: 0.85;
   pointer-events: none;
 }
-/* typing drawn before the PC echoed it (packages/terminal/terminalInput/predict.ts): a faint line under it until the echo comes */
-.pane-terminal .ghostty-predicted { text-decoration: underline 1px color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 2px; }
 /* the row over the view's first, shown a strip of while the view is scrolled part of a row (terminal.ts subRow) */
 .pane-terminal .ghostty-edge { position: absolute; left: 0; right: 0; top: calc(-1 * var(--ghostty-ch)); }
 .pane-terminal .ghostty-edge[hidden] { display: none; }
@@ -279,6 +276,13 @@
 }
 .pane-terminal[data-native-scroll] .ghostty-edge { display: none; }
 .pane-terminal .ghostty-scroll-spacer { position: relative; width: 100%; pointer-events: none; }
+/* WebKit makes a layer of everything that is positioned, and goes through all of them for each frame. There the rows stand in the flow,
+   and so do their parts, each as wide as its cells (domRows.ts, nativeScroller.ts). Chrome takes less with each at a place of its own. */
+.pane-terminal .ghostty-layer[data-flow] :is(.ghostty-row, .ghostty-row-buffer) { position: static; contain: style; }
+.pane-terminal[data-native-scroll] .ghostty-layer[data-flow] :is(.ghostty-row, .ghostty-row-buffer) { contain: size style; }
+.pane-terminal .ghostty-layer[data-flow] :is(.ghostty-row, .ghostty-row-buffer, .ghostty-edge) > span { display: inline-block; position: static; vertical-align: top; }
+.pane-terminal .ghostty-layer[data-flow] .ghostty-scroll-spacer { position: static; }
+.pane-terminal[data-native-scroll] .ghostty-layer[data-flow] .ghostty-text { overflow-anchor: none; }
 .pane-terminal .ghostty-images.is-above { z-index: 2; }
 .pane-terminal .ghostty-cell { display: inline-block; width: var(--ghostty-cw); letter-spacing: 0; text-decoration: inherit; }
 .pane-terminal .ghostty-wide { display: inline-block; width: calc(var(--ghostty-cw) * 2); text-align: center; letter-spacing: 0; text-decoration: inherit; }

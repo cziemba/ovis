@@ -1,15 +1,13 @@
 // Copyright (c) The xterm.js authors. MIT License.
 // Adapted for Ovis.
 
-import { handlePasteEvent, moveTextAreaUnderMouseCursor, paste, rightClickHandler } from "./clipboard.ts";
+import { copyMarked, handlePasteEvent, moveTextAreaUnderMouseCursor, paste } from "./clipboard.ts";
 import { trimCopiedText } from "../trimCopiedText.ts";
-import { CompositionHelper } from "./composition.ts";
+import { CompositionHelper, NO_HELD, type HeldCells, type HeldPatch } from "./composition.ts";
 import { C0 } from "./controls.ts";
 import { evaluateKeyboardEvent, KeyboardResultType } from "./keyboard.ts";
 import { TerminalMouse } from "./mouse.ts";
 import { detectInputPlatform, type InputPlatform } from "./platform.ts";
-import { EchoPredictor, type PredictedCell, type PredictionPatch, type PredictiveEcho, type PredictLease, type PredictStatus } from "./predict.ts";
-import { pageTimers } from "../secretScreen.ts";
 
 export interface TerminalInputModes {
   readonly applicationCursorKeys: boolean;
@@ -38,8 +36,8 @@ export interface TerminalInputHost {
   // The cell in the pixels its size reports give the program, where they are not CSS pixels (device pixels).
   pixelCell?(): { readonly width: number; readonly height: number };
   cursor(): { readonly x: number; readonly y: number } | null;
-  /** the cursor for typing drawn ahead of its echo: null while the view is scrolled back, even by part of a row */
-  predictionCursor?(): { readonly x: number; readonly y: number } | null;
+  /** the live cursor: null while the view is scrolled back, even by part of a row */
+  liveCursor?(): { readonly x: number; readonly y: number } | null;
   cellWidth(x: number, y: number): number;
   // The text the drawn screen shows in a cell ("" for a blank one).
   cellText?(x: number, y: number): string;
@@ -48,31 +46,11 @@ export interface TerminalInputHost {
   // The alternate screen always has no scrollback. A normal screen can opt out too.
   hasScrollback?(): boolean;
   screenReaderMode?(): boolean;
+  // Whether the rows are drawn folded to the width of their box instead (terminalFold.ts).
+  folded?(): boolean;
   // Whether a masked prompt (a password's) is up now: nothing typed there is drawn after it is sent.
   secretUp?(): boolean;
-  // Whether the rows' renderer is what the screen shows: false while rows folded to the view's width are drawn over it.
-  rowsShown?(): boolean;
-  // Whether the screen lets typing be drawn ahead of its echo (predict.ts): the normal screen, the cursor shown, no
-  // synchronized update. The setting that turns it on, and a frame for the predictor's own changes.
-  predictionOpen?(): boolean;
-  predictiveEcho?(): PredictiveEcho;
   requestFrame?(): void;
-  // A row of the live screen, every column; bracketed paste (a shell's line editor reading) and how often it went off.
-  rowCells?(y: number): readonly { readonly text: string; readonly width: number }[];
-  lineEditor?(): boolean;
-  lineEditorEnds?(): number;
-  // Output frames of the pane: the last one's receive number, and the highest one parsed; a count that moves when the
-  // screen is a new one; the last live frame that turned bracketed paste on. The pane's typing lease where the PC grants
-  // it; where it does not, another device viewing the pane and a count that moves when another client sized it. A count
-  // that moves when this page sent input that was not its typing, read with or without a lease.
-  outputReceived?(): number;
-  outputParsed?(): number;
-  predictionLifetime?(): number;
-  predictionLease?(): PredictLease | null;
-  predictionShared?(): boolean;
-  predictionTypists?(): number;
-  predictionUntyped?(): number;
-  lineEditorStarted?(): number;
   hasSelection?(): boolean;
   selectionText?(): string;
   selectAll?(): void;
@@ -87,18 +65,6 @@ export interface TerminalInputHost {
   readonly cancelEvents?: boolean;
   readonly scrollSensitivity?: number;
   readonly fastScrollSensitivity?: number;
-}
-
-/**
- * `guesses` with the committed text that waits for its echo drawn over them: held cells take their columns (a wide one
- * both of its own) and the cursor, and every guess outside them stays.
- */
-export function withHeld(guesses: PredictionPatch, held: ReturnType<CompositionHelper["heldCells"]>): PredictionPatch {
-  if (!held || held.cells.length === 0) return guesses;
-  const taken = new Set(held.cells.flatMap((cell) => cell.wide ? [cell.x, cell.x + 1] : [cell.x]));
-  const kept = (guesses.rows.get(held.y) ?? []).filter((cell) => !taken.has(cell.x) && !(cell.wide && taken.has(cell.x + 1)));
-  const row: PredictedCell[] = [...kept, ...held.cells].sort((a, b) => a.x - b.x);
-  return { rows: new Map([...guesses.rows, [held.y, row]]), cursor: held.cursor };
 }
 
 export type TerminalWheelHandler = (event: WheelEvent) => false | { readonly speed: number; readonly maxReports: number; readonly onReport?: ((delta: number) => void) | undefined } | undefined;
@@ -128,7 +94,8 @@ export class TerminalInput {
   private readonly platform: InputPlatform;
   private readonly listeners = new AbortController();
   private readonly _composition: CompositionHelper;
-  private readonly predictor: EchoPredictor;
+  /** what the frame drawn last holds, for rows that are drawn apart from the renderer's (terminalFold.ts) */
+  public heldCells: HeldCells | undefined;
   private readonly mouse: TerminalMouse;
   private readonly dataEvent = new InputEventEmitter<string>();
   private readonly binaryEvent = new InputEventEmitter<string>();
@@ -169,37 +136,13 @@ export class TerminalInput {
       top: "0", width: "0", height: "0", zIndex: "-5", whiteSpace: "nowrap", overflow: "hidden", resize: "none",
     });
 
-    const viewStyle = { display: "none", position: "absolute", whiteSpace: "nowrap", zIndex: "1", justifyContent: "flex-end" };
     const view = doc.createElement("div");
     view.className = "composition-view";
     // its colours are the rows' (terminal.css): an inline white on black outranked them, and each syllable changed look as it committed
-    Object.assign(view.style, viewStyle);
-    // a commit waiting for the pty's echo where the rows' renderer is hidden (folded rows): CompositionHelper draws it
-    // in the renderer's own rows otherwise
-    const echo = doc.createElement("div");
-    echo.className = "composition-echo";
-    Object.assign(echo.style, viewStyle);
-    this._composition = new CompositionHelper(textarea, view, echo, host, this.platform,
+    Object.assign(view.style, { display: "none", position: "absolute", whiteSpace: "nowrap", zIndex: "1", justifyContent: "flex-end" });
+    this._composition = new CompositionHelper(textarea, view, host, this.platform,
       (text, committed) => this.triggerData(text, true, committed), () => this.disableStdin);
-    this.predictor = new EchoPredictor({
-      cursor: () => (host.predictionCursor ? host.predictionCursor() : host.cursor()),
-      row: (y) => host.rowCells?.(y) ?? [],
-      lineEditor: () => host.lineEditor?.() ?? false,
-      lineEditorEnds: () => host.lineEditorEnds?.() ?? 0,
-      received: () => host.outputReceived?.() ?? 0,
-      parsed: () => host.outputParsed?.() ?? 0,
-      lifetime: () => host.predictionLifetime?.() ?? 0,
-      shared: () => host.predictionShared?.() ?? false,
-      lineEditorStarted: () => host.lineEditorStarted?.() ?? 0,
-      focused: () => doc.activeElement === textarea,
-      typists: () => host.predictionTypists?.() ?? 0,
-      untyped: () => host.predictionUntyped?.() ?? 0,
-      lease: () => host.predictionLease?.() ?? null,
-      open: () => (host.predictionOpen?.() ?? false) && !(host.secretUp?.() ?? false) && !this._composition.isComposing,
-      mode: () => host.predictiveEcho?.() ?? "off",
-      requestFrame: () => host.requestFrame?.(),
-    }, pageTimers);
-    this.container.append(textarea, view, echo);
+    this.container.append(textarea, view);
     host.screen.append(this.container);
     this.bindEvents();
     this.mouse = new TerminalMouse(host, this.platform, () => this.focus(), (ev, force) => this.cancel(ev, force),
@@ -260,29 +203,15 @@ export class TerminalInput {
     this.cursorMoved();
   }
 
-  /** a key that left for the pane (terminalTyping.ts sendTyped); `predictable`: plain typing, drawn ahead of its echo */
-  public predictTyped(data: string, predictable: boolean): void { this.predictor.typed(data, predictable); }
   /**
-   * the frame being drawn: what typing it draws ahead of the echo, judged against the screen it shows, and the committed
-   * text still waiting for its echo with the preedit after it (CompositionHelper.heldCells). Held cells take their
-   * columns and the cursor; a guess keeps every other column.
+   * the frame being drawn: committed text still waiting for its echo with the preedit after it (CompositionHelper.heldCells).
    */
-  public predictFrame(): PredictionPatch {
-    const guesses = this.predictor.frame();
-    // drawn on the live screen only, as guesses are: not over a view scrolled back by part of a row
-    const live = this.host.predictionCursor ? this.host.predictionCursor() : this.host.cursor();
-    return withHeld(guesses, this._composition.heldCells(live !== null));
+  public heldFrame(): HeldPatch {
+    // drawn on the live screen only: not over a view scrolled back by part of a row
+    const live = this.host.liveCursor ? this.host.liveCursor() : this.host.cursor();
+    this.heldCells = this._composition.heldCells(live !== null);
+    return this.heldCells ?? NO_HELD;
   }
-  /** a new attach or size: typing drawn ahead of its echo goes, and the next key waits for its echo */
-  public dropPredictions(): void { this.predictor.drop(); }
-  /** the typing lease went: as dropPredictions, then `then` once a frame without a guess is painted */
-  public losePredictions(then?: () => void): void { this.predictor.lose(then); }
-  /** the frame predictFrame() judged is painted */
-  public predictionPainted(): void { this.predictor.painted(); }
-  /** why typing is drawn ahead of its echo or not, as the last frame found */
-  public predictionStatus(): PredictStatus { return this.predictor.status(); }
-  /** a guess waits to be judged: output parsed may change what it draws */
-  public predictionPending(): boolean { return this.predictor.pending(); }
 
   public input(data: string, wasUserInput = true): void {
     this._composition.clearTextarea();
@@ -300,7 +229,6 @@ export class TerminalInput {
   /** the terminal was reset (another pane): a composition or key still pending is dropped, never sent to the new one */
   public reset(): void {
     this._composition.reset();
-    this.predictor.reset();
     this._textKey = undefined;
     this._keyAwaitsKeyPress = false;
     this._keyDownSeen = false;
@@ -308,8 +236,23 @@ export class TerminalInput {
   }
 
   public paste(text: string): void {
-    this._composition.finishReplacement();
+    this.finishText();
     this.pasteText(text);
+  }
+
+  /** What stands in the field and has not gone out goes now: the field is emptied after this. */
+  private finishText(): void {
+    this._composition.finishReplacement();
+    this._composition.flushCommits();
+  }
+
+  /** Text the person marked goes into the field, for the browser's menu and, on Linux, for the middle button. It was never typed. */
+  public stage(text: string): void {
+    this._composition.commitNow();
+    this.textarea.value = text;
+    this.textarea.focus();
+    this.textarea.select();
+    this._composition.stageSelection();
   }
 
   public cancel(event: MouseEvent | KeyboardEvent | InputEvent, force?: boolean): false | undefined {
@@ -322,7 +265,6 @@ export class TerminalInput {
   public dispose(): void {
     if (this.listeners.signal.aborted) return;
     this.listeners.abort();
-    this.predictor.dispose();
     this.mouse.dispose();
     this._composition.reset();
     this._textKey = undefined;
@@ -361,7 +303,7 @@ export class TerminalInput {
     textarea.addEventListener("blur", () => {
       this._sendTextKey();
       this._keyAwaitsKeyPress = false;
-      this._composition.finishReplacement();
+      this.finishText();
       textarea.value = "";
       if (this.host.modes().sendFocus) this.triggerData(C0.ESC + "[O");
       element.classList.remove("focus");
@@ -372,7 +314,6 @@ export class TerminalInput {
     textarea.addEventListener("keypress", (ev) => this._keyPress(ev), capture);
     textarea.addEventListener("compositionstart", () => {
       if (!this.disableStdin) this.host.scrollOnUserInput?.();
-      this.predictor.drop();
       this._composition.compositionstart(true);
     }, { signal });
     textarea.addEventListener("compositionupdate", (ev) => this._composition.compositionupdate(ev), { signal });
@@ -387,21 +328,20 @@ export class TerminalInput {
 
     element.addEventListener("copy", (ev) => {
       if (!this.host.hasSelection?.() || !this.host.selectionText) return;
-      ev.clipboardData?.setData("text/plain", trimCopiedText(this.host.selectionText()));
-      ev.preventDefault();
+      copyMarked(ev, trimCopiedText(this.host.selectionText()));
     }, { signal });
     const onPaste = (ev: ClipboardEvent) => {
-      this._composition.finishReplacement();
+      this.finishText();
       handlePasteEvent(ev, this.pasteText);
     };
     textarea.addEventListener("paste", onPaste, { signal });
     element.addEventListener("paste", onPaste, { signal });
 
     const rightClick = (ev: MouseEvent) => {
-      rightClickHandler(ev, textarea, screen, () => trimCopiedText(this.host.selectionText?.() ?? ""), (event) => {
-        if (this.host.rightClickSelectsWord ?? this.platform.isMac) this.host.selectWordAt?.(event);
-      });
-      this._composition.stageSelection();
+      if (this.host.rightClickSelectsWord ?? this.platform.isMac) this.host.selectWordAt?.(ev);
+      this.stage(trimCopiedText(this.host.selectionText?.() ?? ""));
+      // last: an open syllable that was just sent scrolls to the newest line, and the field goes with the cursor
+      moveTextAreaUnderMouseCursor(ev, textarea, screen);
     };
     if (this.platform.isFirefox) {
       element.addEventListener("mousedown", (ev) => { if (ev.button === 2) rightClick(ev); }, { signal });
@@ -460,6 +400,8 @@ export class TerminalInput {
 
     if (result.type === KeyboardResultType.SELECT_ALL) {
       this.host.selectAll?.();
+      // the browser would mark what the hidden field holds too, and the next syllable would replace it there, unsent
+      return this.cancel(event, true);
     }
 
     if (this._isThirdLevelShift(this.platform, event)) {
@@ -655,6 +597,9 @@ export class TerminalInput {
     // A keypress after keydown(229) already sent this character: the 229 diff must not send it again.
     if (ev.inputType === 'insertText' && ev.data === keyPressText) this._composition.skipTextareaChange();
     if (this._composition.input(ev, this._keyDownSeen)) return true;
+    // Text with no key of its own (an emoji panel, dictation, a touch keyboard) right after a syllable: sent here it would go
+    // before the syllable, and once more with it.
+    if (!this._keyDownSeen && ev.inputType === 'insertText' && this._composition.commitsPending) return false;
     // Only support emoji IMEs when screen reader mode is disabled as the event must bubble up to
     // support reading out character input which can doubling up input characters
     // Based on these event traces: https://github.com/xtermjs/xterm.js/issues/3679

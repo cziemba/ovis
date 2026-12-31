@@ -186,9 +186,9 @@ export function createAccessRequests(http: HostHttp) {
     return postJson(TAILNET_NODE_ROUTES.block, { ids });
   }
 
-  /** POST /api/devices/tailnet-nodes/answer: Allow or Decline of the blocked node on the card; refused while the PC is locked. */
-  async function answerTailnetNode(id: string, decision: "allow" | "decline"): Promise<void> {
-    await sendJson(TAILNET_NODE_ROUTES.answer, "POST", { id, decision });
+  /** POST /api/devices/tailnet-nodes/answer: Allow or Decline of the blocked node on the card, for the ask of `askedAt` alone; refused while the PC is locked. */
+  async function answerTailnetNode(id: string, decision: "allow" | "decline", askedAt?: string): Promise<void> {
+    await sendJson(TAILNET_NODE_ROUTES.answer, "POST", { id, decision, ...askedAt !== undefined && { asked_at: askedAt } });
   }
 
   async function revokeDevice(id: string): Promise<void> {
@@ -217,8 +217,9 @@ export function createAccessRequests(http: HostHttp) {
     return (await getJson<PushKey>("/api/push")).public_key;
   }
 
-  async function registerPushSubscription(subscription: PushRegistration, alerts?: AlertPrefs): Promise<void> {
-    await sendJson("/api/push/subscribe", "POST", alerts === undefined ? { subscription } : { subscription, alerts });
+  /** `stays`: the new Ovis on the same PC goes on telling this device, where it did. */
+  async function registerPushSubscription(subscription: PushRegistration, alerts?: AlertPrefs, stays = false): Promise<void> {
+    await sendJson("/api/push/subscribe", "POST", { subscription, ...(alerts === undefined ? {} : { alerts }), ...(stays ? { stays } : {}) });
   }
 
   async function unregisterPushSubscription(endpoint: string): Promise<void> {

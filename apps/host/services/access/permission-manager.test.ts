@@ -17,7 +17,7 @@ function refusal(access: Access, pathname: string, method = "GET", extras: { pro
 
 it("applies the same watch policy to this host, its local alias and a different PC", () => {
   for (const prefix of ["/api/", "/api/machines/local/", "/api/machines/desk/"]) {
-    for (const path of ["fs/file", "workspace/git/log", "workspace/pr/log", "sessions/history", "worktree/list", "pane/docs", "agents/models"]) {
+    for (const path of ["fs/file", "workspace/diff/file", "workspace/pr/log", "sessions/history", "worktree/list", "pane/docs", "agents/models"]) {
       expect([prefix + path, refusal(watch, prefix + path)]).toEqual([prefix + path, "read_only"]);
     }
     expect(refusal(watch, prefix + "pane/input", "POST")).toBe("read_only");
@@ -30,9 +30,9 @@ it("applies the same watch policy to this host, its local alias and a different 
 });
 
 it("shows a watching device the new Ovis's list and chats, and nothing else of the PC", () => {
-  for (const path of ["events", "limits", "load", "panes/p/chat", "panes/p/chat/e1", "panes/p/terminal"]) expect([path, refusal(watch, `/v1/${path}`)]).toEqual([path, undefined]);
-  for (const path of ["files", "panes/p/commands", "chat", "whatever/comes/next"]) expect([path, refusal(watch, `/v1/${path}`)]).toEqual([path, "read_only"]);
-  expect(refusal(watch, "/v1/panes/p/answer", "POST")).toBe("read_only");
+  for (const path of ["events", "limits", "load", "panes/p/chat", "panes/p/chat/e1", "panes/p/work", "panes/p/terminal", "panes/p/browser"]) expect([path, refusal(watch, `/v1/${path}`)]).toEqual([path, undefined]);
+  for (const path of ["files", "pages", "panes/p/commands", "chat", "whatever/comes/next"]) expect([path, refusal(watch, `/v1/${path}`)]).toEqual([path, "read_only"]);
+  for (const what of ["answer", "handed"]) expect(refusal(watch, `/v1/panes/p/${what}`, "POST")).toBe("read_only");
 });
 
 it("lets a window nobody signed in to read files of the new Ovis and not write them", () => {
@@ -97,6 +97,10 @@ it("adds a PC by its address only for this PC itself or a device paired with it 
 it("lets a device that may only watch have alerts of the new Ovis, and type nothing there", () => {
   expect(refusal(watch, "/v1/alerts", "PUT")).toBeUndefined();
   expect(refusal(watch, "/v1/here", "POST")).toBeUndefined();
+  // that alerts do not reach it, or that anybody could come in, it is to know as well
+  expect(refusal(watch, "/v1/notices", "GET")).toBeUndefined();
+  // which chats it shows: nothing is typed, and it sees them anyway
+  expect(refusal(watch, "/v1/look", "POST")).toBeUndefined();
   // counted as one that opened Ovis, as in today's
   expect(refusal(watch, "/v1/counts", "POST")).toBeUndefined();
   expect(refusal(watch, "/v1/panes/p/answer", "POST")).toBe("read_only");

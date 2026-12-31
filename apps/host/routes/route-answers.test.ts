@@ -67,7 +67,7 @@ const STRAY = [
   "pane", "pane/", "pane/other", "tab/other", "workspace/other", "workspace/diff", "workspace/diff/", "workspace/diff/other", "workspace/git", "workspace/git/other",
   "workspace/github", "workspace/github/other", "workspace/pr/other", "workspace/prs/other", "worktree/other", "fs", "fs/", "fs/other", "session-other", "sessions", "sessions/other",
   "agent/other", "agents-other", "agents/other", "integrations-other", "integrations/other", "layout/other", "commands", "commands/other", "delegations/other",
-  "plugin/other", "plugins/other", "usage/other", "relay/other", "runtime/other", "runtime/move/other", "runtime/move-all", "fleet",
+  "plugin/other", "plugins/other", "usage/other", "relay/other", "runtime/other", "runtime/move/other", "fleet",
   ...RETIRED, "account/other",
   ...[7, 8, 64, 65].flatMap((length) => [`browser-panels/${"p".repeat(length)}`, `browser-panels/${"p".repeat(length)}/control`]),
   "browser-panels/bp.0123456789", `browser-panels/${PANEL}/other`, `browser-panels/${PANEL}/control/other`,
@@ -229,12 +229,12 @@ it("answers every route, every method it does not take and every path beside it 
 it("refuses a panel ID that is none, whatever is asked of it, before it looks for a panel", () => withServer(async (context) => {
   const answers = async (id: string): Promise<string[]> => {
     const all: string[] = [];
-    for (const under of ["", "/control", "/control/input", "/control/hand-back", "/control/act", "/display"]) {
+    for (const under of ["", "/control", "/control/input", "/control/hand-back", "/control/hand-over", "/control/act", "/display"]) {
       for (const method of METHODS) all.push(await server(context, `browser-panels/${id}${under}`, method));
     }
     return all;
   };
-  const refused = new Array(6 * METHODS.length).fill(`404 not_found "not found"`);
+  const refused = new Array(7 * METHODS.length).fill(`404 not_found "not found"`);
   for (const id of ["p".repeat(7), "p".repeat(65), "bp.0123456789", "bp%2e0123456789", "bp%2F0123456789", "bp%5c0123456789", "bp%200123456789", "bp:0123456789"]) {
     expect([id, await answers(id)]).toEqual([id, refused]);
   }

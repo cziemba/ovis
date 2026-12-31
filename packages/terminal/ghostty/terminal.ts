@@ -6,15 +6,17 @@
  * or hidden repaints come; only the user's own scroll (wheel, swipe, page keys, a find) moves it off the bottom, and
  * output that arrives meanwhile keeps the rows in view where they are.
  */
+import type { HeldCells } from "../terminalInput/composition.ts";
 import { TerminalInput, type TerminalWheelHandler, type TextAreaViewportBounds } from "../terminalInput/input.ts";
-import { NO_PREDICTION, type PredictiveEcho, type PredictLease, type PredictStatus } from "../terminalInput/predict.ts";
+import { NO_HELD } from "../terminalInput/composition.ts";
 import { createLinkifier, createSelection, type ILinkProvider, type Linkifier, type LinkUnderline, type Selection } from "../terminalSelection/index.ts";
 import { holdScreenRows } from "../terminalScreen.ts";
 import { fitCompositionView } from "../terminalGlyphs.ts";
 import { wheelPansGrid } from "../terminalWheel.ts";
 import type { PictureLimits } from "../itermPictures.ts";
 import { GHOSTTY_DREW_EVENT, GHOSTTY_VIEW_EVENT, ownView } from "./viewMoved.ts";
-import { activeBuffer, type GhosttyBuffer } from "./screenRows.ts";
+import { activeBuffer, type GhosttyBuffer, ghosttyRows } from "./screenRows.ts";
+import { clearTail, type Painted, type Place, placeIn, rowOfPlace, shows } from "./painted.ts";
 import { hookedStream, ParserHooks, type OscStringState } from "./hooks.ts";
 import { itermPictureWriter } from "./itermPictureWriter.ts";
 import { cellDimensions, measureChar, proposeGrid, type CellDimensions } from "./cellMetrics.ts";
@@ -55,21 +57,6 @@ export interface GhosttyTerminalOptions {
   cursorBlink?: boolean;
   /** whether a masked prompt is up now (lib/secretScreen.ts): the input layer then draws nothing typed once it is sent */
   secretUp?: () => boolean;
-  /** Settings > Terminal: typing drawn ahead of its echo (terminalInput/predict.ts), and whether it is underlined */
-  predictiveEcho?: () => PredictiveEcho;
-  predictiveEchoUnderline?: () => boolean;
-  /** the mount lets typing be drawn ahead of its echo now: a pane this device types into, no draft held for it */
-  predictionAllowed?: () => boolean;
-  /** the pane's typing lease where the PC grants it end to end, else null (terminalInput/typingLease.ts) */
-  predictionLease?: () => PredictLease | null;
-  /** where no lease is granted: another device views the pane (it may type into it) */
-  predictionShared?: () => boolean;
-  /** where no lease is granted: a count the mount moves when another client sized the pane */
-  predictionTypists?: () => number;
-  /** a count the mount moves when input this page did not type left for the pane (an input row's Enter, the composer) */
-  predictionUntyped?: () => number;
-  /** why typing is drawn ahead of its echo or not, told at every frame (Settings shows the pane in use's) */
-  onPredictionStatus?: (status: PredictStatus) => void;
   /** smoothed network RTT in ms, used to extend DEC 2026 synchronized-output quiet windows on slow links */
   syncHoldSrtt?: () => number | undefined;
 }
@@ -112,22 +99,6 @@ export class GhosttyTerminal {
    * when they were new, and an answer now would reach the program as typing.
    */
   replyGate: () => boolean = () => true;
-  /** the receive number of the pane's last output frame, and the highest one parsed (noteOutputReceived, noteOutputParsed) */
-  private outputReceived = 0;
-  private outputParsed = 0;
-  /** times the program turned bracketed paste off (DECRST 2004): its line editor stopped reading a line */
-  private lineEditorEnds = 0;
-  /** terminal resets (RIS, DECSTR, reset()): each is a new screen, on which no earlier echo proves anything */
-  private resets = 0;
-  /** the last write ended in ESC: a RIS split across writes still counts */
-  private escPending = false;
-  /** times the program turned bracketed paste on, the count at the last frame parsed, and the receive number of the last
-   *  live frame that turned it on: a prompt the line editor drew anew */
-  private lineEditorStarts = 0;
-  private startsAtParse = 0;
-  private lineEditorStarted = 0;
-  /** frames received that are not the pane's live output (a replay, another stream, a watched view), until parsed */
-  private readonly notLive = new Set<number>();
 
   private readonly onDataEmitter = new Emitter<string>();
   private readonly onBinaryEmitter = new Emitter<string>();
@@ -192,11 +163,15 @@ export class GhosttyTerminal {
   );
   private dims: CellDimensions | null = null;
   private fromBottom = 0;
+  /** the screen is empty for a paint that is on its way (makeRoom): the last frame stays */
+  private unpainted = false;
   private historyRevision = 0;
   get searchRevision(): number { return this.historyRevision; }
   get scrollOffsetPixels(): number { return this.subRow; }
 
   search(query: string) { return this.vt?.search(query) ?? []; }
+  /** its screen as a program would print it (GhosttyEngine.printed), "" where there is no engine */
+  printed(): string { try { return this.vt?.printed() ?? ""; } catch { return ""; } }
   /** pixels the view sits further up than `fromBottom`, under one row: a trackpad or a swipe scrolls between rows */
   private subRow = 0;
   /** the view the row drawn over the first was read for (renderer.shift), or null */
@@ -226,15 +201,6 @@ export class GhosttyTerminal {
     this.cols = cols;
     this.rows = rows;
     const values: GhosttyTerminalOptions = { ...DEFAULT_OPTIONS, ...rest };
-    this.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => {
-      if (params.some((param) => param === 2004)) this.lineEditorEnds++;
-      return false;
-    });
-    this.parser.registerCsiHandler({ intermediates: "!", final: "p" }, () => { this.resets++; return false; });
-    this.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => {
-      if (params.some((param) => param === 2004)) this.lineEditorStarts++;
-      return false;
-    });
     answerModesAsXterm(this.parser, () => this.textarea ? this.textarea.ownerDocument.activeElement === this.textarea : null, (data) => this.reply(data));
     this.options = new Proxy(values, {
       set: (target, key, value) => {
@@ -255,6 +221,9 @@ export class GhosttyTerminal {
 
   /** A program's synchronized update (CSI ?2026h) is open: what it draws is not a finished frame. */
   get synchronizedOutput(): boolean { return this.syncOutputMode(); }
+
+  /** What was typed and is not echoed yet, as the frame drawn last has it. */
+  get heldCells(): HeldCells | undefined { return this.inputLayer?.heldCells; }
 
   /** The program shows its cursor (CSI ?25h). */
   get cursorShown(): boolean {
@@ -300,6 +269,11 @@ export class GhosttyTerminal {
     } else {
       this.renderer?.setNativeScroll(false);
     }
+    this.drawAtOnce();
+  }
+
+  /** In this very task where that can be, else in the next frame that can. */
+  private drawAtOnce(): void {
     if (this.vt && this.renderer && this.dims && !this.syncOutputMode() && (typeof document === "undefined" || !document.hidden)) {
       this.flushDraw();
     } else {
@@ -395,13 +369,7 @@ export class GhosttyTerminal {
       selection.onSelectionChange(() => this.onSelectionChangeEmitter.fire()),
       selection.onRedraw(() => this.schedule()),
       // Linux's primary selection: the selected text is put in the textarea, focused and selected, as xterm does
-      selection.onLinuxMouseSelection((text) => {
-        const textarea = this.textarea;
-        if (!textarea) return;
-        textarea.value = text;
-        textarea.focus();
-        textarea.select();
-      }),
+      selection.onLinuxMouseSelection((text) => this.inputLayer?.stage(text)),
     );
     const input = new TerminalInput({
       element, screen,
@@ -410,8 +378,8 @@ export class GhosttyTerminal {
       cell: () => this.dims?.cell ?? { width: 0, height: 0 },
       pixelCell: () => this.pixelCell(),
       cursor: () => this.cursorInView(),
-      // a guess is drawn only on the live screen: not scrolled back, not even by part of a row
-      predictionCursor: () => (this.subRow === 0 ? this.cursorInView() : null),
+      // held text is drawn only on the live screen: not scrolled back, not even by part of a row
+      liveCursor: () => (this.subRow === 0 ? this.cursorInView() : null),
       cellWidth: (x, y) => this.vt?.rowCells(this.screenTop() + y)?.[x]?.width === 2 ? 2 : 1,
       cellText: (x, y) => this.vt?.rowCells(this.screenTop() + y)?.[x]?.text ?? "",
       modes: () => this.inputModes(),
@@ -423,29 +391,14 @@ export class GhosttyTerminal {
       scrollLines: (lines) => this.scrollLines(lines),
       scrollOnUserInput: () => this.scrollToBottom(),
       secretUp: () => this.options.secretUp?.() ?? false,
-      // folded rows (terminalFold.ts) mark a container of the screen and hide these rows (terminal.css)
-      rowsShown: () => screen.closest("[data-folded]") === null,
-      predictionOpen: () => this.predictionOpen(),
-      predictiveEcho: () => this.options.predictiveEcho?.() ?? "off",
+      folded: () => screen.closest("[data-folded]") !== null,
       requestFrame: () => this.schedule(),
-      rowCells: (y) => this.vt?.rowCells(this.screenTop() + y) ?? [],
-      lineEditor: () => this.vt?.bracketedPaste() ?? false,
-      lineEditorEnds: () => this.lineEditorEnds,
-      outputReceived: () => this.outputReceived,
-      outputParsed: () => this.outputParsed,
-      predictionLifetime: () => this.resets,
-      predictionLease: () => this.options.predictionLease?.() ?? null,
-      predictionShared: () => this.options.predictionShared?.() ?? false,
-      predictionTypists: () => this.options.predictionTypists?.() ?? 0,
-      predictionUntyped: () => this.options.predictionUntyped?.() ?? 0,
-      lineEditorStarted: () => this.lineEditorStarted,
       macOptionClickForcesSelection: this.options.macOptionClickForcesSelection,
     });
     this.inputLayer = input;
     this.textarea = input.textarea;
-    for (const view of screen.querySelectorAll<HTMLElement>(".composition-view, .composition-echo")) {
-      this.cleanups.push(fitCompositionView(view, () => this.dims?.cell.width ?? 0, () => ({ family: this.options.fontFamily, size: this.options.fontSize, weight: this.options.fontWeight })));
-    }
+    const view = screen.querySelector<HTMLElement>(".composition-view");
+    if (view) this.cleanups.push(fitCompositionView(view, () => this.dims?.cell.width ?? 0, () => ({ family: this.options.fontFamily, size: this.options.fontSize, weight: this.options.fontWeight })));
     input.disableStdin = this.options.disableStdin;
     this.cleanups.push(
       input.onData((data) => this.onDataEmitter.fire(data)).dispose,
@@ -647,6 +600,9 @@ export class GhosttyTerminal {
     if (!this.pending) this.queue.drainSoon();
   }
 
+  /** Within the callback of a write: before all that waits, and before the browser shows anything. */
+  writeNow(data: Uint8Array, callback: () => void): void { if (!this.disposed) this.parseWrite(data, callback); }
+
   private parseWrite(data: string | Uint8Array, callback: (() => void) | undefined): void {
     if (this.failed !== null) { callback?.(); return; }
     if (typeof data === "string") this.glyphWarmup?.noteText(data);
@@ -662,7 +618,7 @@ export class GhosttyTerminal {
         callback?.();
       }
     };
-    if (typeof data !== "string" && !this.escPending && !this.mayHavePartialUtf8 && this.stream.idle() && this.pictures.idle()) {
+    if (typeof data !== "string" && !this.mayHavePartialUtf8 && this.stream.idle() && this.pictures.idle()) {
       let written = false;
       try { written = this.vt?.tryWriteAscii(data, this.parser) ?? false; } catch (error) { this.fail(error); }
       if (written || this.failed !== null) return done();
@@ -717,8 +673,6 @@ export class GhosttyTerminal {
         text = this.decoder.decode(part, { stream: true });
         if (part.length > 0) this.mayHavePartialUtf8 = part[part.length - 1]! >= 0x80;
       }
-      if ((this.escPending && text.startsWith("c")) || text.includes("\x1bc")) this.resets++;
-      if (text.length > 0) this.escPending = text.endsWith("\x1b");
       if (!picture) { this.stream(text); return; }
       // a picture ends on its last row at the column it began in, as xterm's default sixelScrolling leaves the cursor
       const { x } = this.vt.screenCursor();
@@ -734,8 +688,6 @@ export class GhosttyTerminal {
   /** `keepsTyping`: it goes on showing the same pane, and a word that is being composed for it stays */
   reset(keepsTyping = false): void {
     this.historyRevision++;
-    this.resets++;
-    this.escPending = false;
     this.stream.reset();
     this.decoder = new TextDecoder("utf-8", { ignoreBOM: true });
     this.mayHavePartialUtf8 = false;
@@ -756,7 +708,6 @@ export class GhosttyTerminal {
   resize(cols: number, rows: number): void {
     if (cols === this.cols && rows === this.rows) return;
     this.historyRevision++;
-    this.inputLayer?.dropPredictions();
     this.cols = cols;
     this.rows = rows;
     this.measure(true);
@@ -785,12 +736,59 @@ export class GhosttyTerminal {
       const cell = this.pixelCell();
       vt.resize(this.cols, this.rows, cell.width, cell.height);
       renderer.fit(this.cols, this.rows, dims.cell.width, dims.cell.height, cell);
-      this.clampView();
+      this.keepView();
     } catch (error) {
       this.fail(error);
     }
     this.inputLayer?.cursorMoved();
     this.schedule();
+  }
+
+  /** Lines broken at another width are other rows, and rows go above the screen or come back from there: libghostty keeps its view on the one that was first. */
+  private keepView(): void {
+    const { vt } = this;
+    if (!vt || this.fromBottom === 0 || vt.alternate()) return this.clampView();
+    const { scrollback, viewportTop } = vt.history();
+    this.moveView(Math.max(0, Math.min(scrollback, vt.scrollback, scrollback - viewportTop)));
+    this.viewTop = this.fromBottom > 0 ? viewportTop : null;
+  }
+
+  /**
+   * Takes another size, for which the runtime has painted its screen. false: it shows the same already. Else there is room for that
+   * paint now, under all that it does not show. Nothing is drawn from here until `paintDone`.
+   */
+  makeRoom(painted: Painted | null, cols: number, rows: number): boolean {
+    this.unpainted = true;
+    this.resize(cols, rows);
+    const { vt } = this;
+    if (!vt || this.failed !== null) return true;
+    try {
+      if (painted && shows(vt, painted)) return false;
+      if (painted) {
+        const cell = this.pixelCell();
+        clearTail(vt, painted, (rows) => vt.resize(cols, rows, cell.width, cell.height));
+        this.historyRevision++;
+        this.keepView();
+      }
+    } catch (error) { this.fail(error); }
+    return true;
+  }
+  /** What somebody reads who has scrolled up, to find it again in other lines (`readOn`). */
+  reads(): Place | null {
+    if (!this.vt || this.failed !== null) return null;
+    try { return placeIn(ghosttyRows(this.vt)); } catch (error) { this.fail(error); return null; }
+  }
+  readOn(place: Place): void {
+    if (!this.vt || this.failed !== null) return;
+    try {
+      const screen = ghosttyRows(this.vt), row = rowOfPlace(screen, place);
+      if (row !== null) this.scrollLines(row - screen.baseY);
+    } catch (error) { this.fail(error); }
+  }
+
+  paintDone(): void {
+    this.unpainted = false;
+    this.drawAtOnce();
   }
 
   /** the cell in the device pixels the engine is given: what its size reports tell the program */
@@ -853,7 +851,6 @@ export class GhosttyTerminal {
         if (this.inputLayer) this.inputLayer.disableStdin = this.options.disableStdin || this.broken;
         break;
       case "cursorStyle": case "macOptionClickForcesSelection": case "secretUp":
-      case "predictiveEcho": case "predictiveEchoUnderline": case "predictionAllowed": case "predictionLease": case "predictionShared": case "predictionTypists": case "predictionUntyped": case "onPredictionStatus":
       case "syncHoldSrtt": case "wordSeparator": break;
     }
   }
@@ -868,53 +865,6 @@ export class GhosttyTerminal {
   /** the screen's first row among the kept ones */
   private screenTop(): number {
     return this.vt?.history().scrollback ?? 0;
-  }
-
-  /** typing may be drawn ahead of its echo: the normal screen, the cursor shown, no synchronized update, the mount's yes */
-  private predictionOpen(): boolean {
-    const vt = this.vt;
-    return vt !== null && !vt.alternate() && vt.cursorShown() && !this.syncOutputMode() && (this.options.predictionAllowed?.() ?? true);
-  }
-
-  /** a key that left for the pane (terminalTyping.ts); `predictable`: plain typing that may be drawn ahead of its echo */
-  predictTyped(data: string, predictable: boolean): void { this.inputLayer?.predictTyped(data, predictable); }
-
-  /** a guess waits to be judged (terminalInput/predict.ts): an input frame outside typing needs a frame to erase it */
-  predictionPending(): boolean { return this.inputLayer?.predictionPending() ?? false; }
-
-  /** a new attach: typing drawn ahead of its echo goes, and the next key waits for its echo */
-  dropPredictions(): void {
-    this.inputLayer?.dropPredictions();
-    this.schedule();
-  }
-
-  /** the typing lease went: as dropPredictions, and `then` (an ack, the lease given back) once a frame without a guess is drawn */
-  losePredictions(then?: () => void): void {
-    if (this.inputLayer === undefined) { then?.(); return; }
-    this.inputLayer.losePredictions(then);
-    this.schedule();
-  }
-
-  /**
-   * An output frame of the pane arrived (`seq`, counted by the mount as frames arrive): one that is not the pane's live
-   * output (a replay, another stream) ends the guesses at once, and none is drawn until frames up to it are parsed.
-   */
-  noteOutputReceived(seq: number, live: boolean): void {
-    this.outputReceived = Math.max(this.outputReceived, seq);
-    if (live) return;
-    this.notLive.add(seq);
-    this.dropPredictions();
-  }
-
-  /** the frame received as `seq` is parsed, image conversions included */
-  noteOutputParsed(seq: number): void {
-    const live = !this.notLive.delete(seq);
-    if (this.lineEditorStarts !== this.startsAtParse && live) this.lineEditorStarted = seq;
-    this.startsAtParse = this.lineEditorStarts;
-    if (seq <= this.outputParsed) return;
-    this.outputParsed = seq;
-    // only a guess waiting to be judged needs this frame: output's own frame is paced through a flood (frames.ts)
-    if (this.inputLayer?.predictionPending()) this.schedule();
   }
 
   private cursorInView(): { x: number; y: number } | null {
@@ -1052,16 +1002,13 @@ export class GhosttyTerminal {
     const { vt, renderer } = this;
     if (!vt || !renderer || this.disposed || this.failed !== null) return;
     // a redraw's hold keeps the last frame whatever asks for one (the selection asks on every write): its end draws
-    if (this.redraw.open) return;
+    if (this.redraw.open || this.unpainted) return;
     const began = performance.now();
     // a flood's frame is told what it cost once the browser laid it out, in the task after this frame
     const { pace } = this.frames;
     if (pace.drawing(began)) setTimeout(() => { if (!this.disposed) pace.drawn(performance.now() - began); });
     try {
-      // judged against the screen this frame shows, so a wrong guess goes in the same frame that shows the echo
-      renderer.setPatch(this.inputLayer?.predictFrame() ?? NO_PREDICTION, this.options.predictiveEchoUnderline?.() ?? true);
-      const status = this.inputLayer?.predictionStatus();
-      if (status !== undefined) this.options.onPredictionStatus?.(status);
+      renderer.setPatch(this.inputLayer?.heldFrame() ?? NO_HELD);
       const hadOutput = this.written;
       const drawn = this.selection?.drawnSelection() ?? null;
       if (drawn !== null) this.wheelMotion?.stop();
@@ -1085,7 +1032,6 @@ export class GhosttyTerminal {
           syncScrollTop,
         });
         renderer.shift(this.subRow);
-        this.inputLayer?.predictionPainted();
         this.drawSelection(selected, drawn !== null);
         shiftNativeSelection(this.selectionLayer, this.drawnSelectionKey, this.subRow);
         if (changed) {
@@ -1109,7 +1055,6 @@ export class GhosttyTerminal {
       this.written = false;
       const changed = renderer.draw(selected, this.fromBottom === 0, announce);
       renderer.shift(this.subRow, above);
-      this.inputLayer?.predictionPainted();
       if (this.selectionLayer) this.selectionLayer.style.transform = this.subRow > 0 ? `translateY(${this.subRow}px)` : "";
       this.drawSelection(selected, drawn !== null);
       if (changed) {
@@ -1158,6 +1103,9 @@ export class GhosttyTerminal {
   attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void { this.inputLayer?.attachCustomKeyEventHandler(handler); }
   attachCustomWheelEventHandler(handler: TerminalWheelHandler): void { this.inputLayer?.attachCustomWheelEventHandler(handler); }
   setTextAreaViewportBounds(bounds: TextAreaViewportBounds | undefined): void { this.inputLayer?.setTextAreaViewportBounds(bounds); }
+  /** Asks every provider again for the row under the mouse. */
+  refreshLinks(): void { this.linkifier?.refresh(); }
+
   /** a provider registered before open (the mount registers its own first) is given to the linkifier when it is made */
   registerLinkProvider(provider: ILinkProvider): Disposable {
     if (this.linkifier) return this.linkifier.registerLinkProvider(provider);

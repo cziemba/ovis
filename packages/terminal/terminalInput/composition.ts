@@ -8,7 +8,6 @@ import { displayWidth } from "../../protocol/secret-prompt.ts";
 import { C0 } from "./controls.ts";
 import type { TerminalInputHost, TextAreaViewportBounds } from "./input.ts";
 import type { InputPlatform } from "./platform.ts";
-import type { PredictedCell } from "./predict.ts";
 
 /** Hangul jamo and syllables: a key or an edit that a Korean input method composes. */
 const HANGUL_KEY = /^[ᄀ-ᇿ㄰-㆏가-힯]$/;
@@ -65,6 +64,19 @@ interface EchoProvisional {
 
 const textOf = (entries: readonly { readonly text: string }[]): string => entries.map((entry) => entry.text).join('');
 
+/** One cell of committed/preedit text waiting for the PTY's echo. */
+export interface HeldCell { readonly x: number; readonly text: string; readonly wide?: true }
+export interface HeldPatch {
+  readonly rows: ReadonlyMap<number, readonly HeldCell[]>;
+  readonly cursor: { readonly x: number; readonly y: number } | null;
+}
+export const NO_HELD: HeldPatch = { rows: new Map(), cursor: null };
+
+/** Text that is typed and not echoed yet, as cells by row, and where it leaves the cursor. */
+export interface HeldCells extends HeldPatch {
+  readonly cursor: { readonly x: number; readonly y: number };
+}
+
 /**
  * Encapsulates the logic for handling compositionstart, compositionupdate and compositionend
  * events, displaying the in-progress composition to the UI and forwarding the final composition
@@ -119,7 +131,10 @@ export class CompositionHelper {
    * holds that text, so it is neither drawn nor sent again.
    */
   private _recomposed = '';
-  /** Text put in the textarea for a native copy (a right-click's selection): never sent, so nothing a composition takes over. */
+  /**
+   * Text put in the textarea for a native copy (a right-click's selection, a mark on Linux): never sent, so nothing a
+   * composition takes over and nothing to delete. It is selected there: what is typed next takes its place.
+   */
   private _staged: string | undefined;
   /** Counts compositions: a deferred commit reads up to where the next one began. */
   private _compositions = 0;
@@ -146,22 +161,24 @@ export class CompositionHelper {
   /** The 229 fallback's deferred textarea diff, until it runs or a following key flushes it. */
   private _pendingTextareaChange: ((keepIfUnchanged?: boolean, lineBreak?: boolean) => boolean) | undefined;
   /**
-   * iOS WebKit third-party keyboards deliver keydown(229) in an earlier IPC turn than its
-   * beforeinput/input/keyup, so setTimeout(0) often fires while the textarea is still unchanged.
+   * iOS WebKit third-party keyboards and those of Android (Gboard, Samsung Keyboard) deliver keydown(229)
+   * in an earlier IPC turn than its beforeinput/input/keyup, so setTimeout(0) can fire while the textarea
+   * is still unchanged: often on iOS, for one or two letters in a hundred on Android.
    * Track open 229 keys so delayed edits still diff and forward once.
    */
+  private readonly _editsComeLate: boolean;
   private _open229Keys = 0;
   private _last229KeyAt = 0;
 
   constructor(
     private readonly _textarea: HTMLTextAreaElement,
     private readonly _compositionView: HTMLElement,
-    private readonly _echoView: HTMLElement,
     private readonly host: TerminalInputHost,
     private readonly platform: InputPlatform,
     private readonly send: (data: string, committed?: boolean) => void,
     private readonly stdinDisabled: () => boolean,
   ) {
+    this._editsComeLate = platform.isAppleWebKit || platform.isAndroid;
     this._isComposing = false;
     this._compositionPosition = { start: 0, end: 0 };
     this._dataAlreadySent = '';
@@ -200,8 +217,6 @@ export class CompositionHelper {
 
   public setInputViewport(bounds: TextAreaViewportBounds | undefined): void {
     this._inputViewportBounds = bounds;
-    // the mount sets the bounds again after every drawn frame and folded redraw: a hold drawn in the view moves with them
-    this._drawEchoView();
     this.updateTextareaPosition();
     this.updateCompositionElements(true);
   }
@@ -257,6 +272,17 @@ export class CompositionHelper {
     // Not finishReplacement(): this event precedes the edit a pending 229 diff waits for.
     this._finishReplacementComposition();
     this._commitInsert = commitInsert;
+    // Of a second space soon after the first a Mac makes a full stop and a space. Safari tells of that as a change of the
+    // first one, which stands there as U+00A0, before the key itself (229), which puts nothing in. A terminal gets the
+    // space that was pressed.
+    const { value, selectionStart, selectionEnd } = this._textarea;
+    if (this.platform.isMac && !this.platform.isTouch && ev.inputType === 'insertReplacementText' && ev.data === '. ' && /^\s$/.test(value.slice(selectionStart, selectionEnd))) {
+      ev.preventDefault();
+      // the first space stays selected for it, and the next letter would take its place
+      this._textarea.selectionStart = selectionEnd;
+      this.send(' ');
+      return;
+    }
     // Only a Hangul preedit or a dictation hypothesis starts this path. Paste, emoji and browsers
     // emitting real composition events retain their existing input handling. iPadOS puts two
     // syllables back at once when a final consonant moves on (\ub9dd + \u314f: \ub9c8\uc544).
@@ -313,13 +339,18 @@ export class CompositionHelper {
     return true;
   }
 
+  /** A commit that still waits to read the textarea sends what stands behind its syllable as well: text put in meanwhile goes with it. */
+  public get commitsPending(): boolean { return this._pendingSends.length > 0; }
+
   /** The textarea now holds the terminal's selection for a native copy, which the pty never got. */
   public stageSelection(): void {
     this._staged = this._textarea.value;
     this._edited = undefined;
+    // a key whose keyup has not come would send it as its own edit, at a paste or the next key
+    this._pendingTextareaChange = undefined;
   }
 
-  /** Keep Safari's provisional DOM edits out of Terminal._inputEvent and its 229 fallback. */
+  /** Keep Safari's provisional DOM edits, and one a 229 key's diff waits for, out of Terminal._inputEvent. */
   public input(ev: InputEvent, keyDownSeen = false): boolean {
     this._staged = undefined;
     const value = this._textarea.value;
@@ -329,7 +360,7 @@ export class CompositionHelper {
     const to = from + (data?.length ?? 0);
     this._edited = data && value.substring(from, to) === data ? { value, from, to, caret: to } : undefined;
     if (!this._replacementComposition) {
-      if (this.platform.isAppleWebKit && this._pendingTextareaChange && !ev.isComposing) {
+      if (this._editsComeLate && this._pendingTextareaChange && !ev.isComposing) {
         const lineBreak = ev.inputType === 'insertLineBreak';
         if (this._pendingTextareaChange(this._open229Keys > 0, lineBreak)) {
           if (lineBreak) this._textarea.value = '';
@@ -388,7 +419,7 @@ export class CompositionHelper {
     edited.caret = caret;
     // one key each: the embedder routes a lone arrow as a key in the program's cursor mode
     for (let i = 0; i < crossed; i++) this.send(arrow);
-    // a 229 diff still armed for this key (Apple WebKit) measures from the caret the move left
+    // a 229 diff still armed for this key measures from the caret the move left
     if (this._pendingTextareaChange) {
       this._pendingTextareaChange = undefined;
       this._handleAnyTextareaChanges();
@@ -497,8 +528,11 @@ export class CompositionHelper {
     this._preedit = '';
     const value = this._textarea.value;
     const caret = this._textarea.selectionEnd ?? value.length;
-    this._tail = this._textarea.selectionStart === caret && value !== this._staged ? value.substring(caret) : '';
-    this._compositionPosition = { start: value.length - this._tail.length, end: value.length - this._tail.length };
+    const from = this._textarea.selectionStart ?? caret;
+    const staged = value === this._staged;
+    this._tail = from === caret && !staged ? value.substring(caret) : '';
+    const start = staged ? from : value.length - this._tail.length;
+    this._compositionPosition = { start, end: start };
     this._sentUpTo = Math.min(this._sentUpTo, this._compositionPosition.start);
     this._compositionView.textContent = '';
     this._dataAlreadySent = '';
@@ -604,6 +638,8 @@ export class CompositionHelper {
       if (ev.keyCode === 20 || ev.keyCode === 229) {
         // 20 is CapsLock, 229 is Enter
         // Continue composing if the keyCode is the "composition character"
+        // A space right after a syllable: its edit may come only after that commit's deferred send, which then diffs it
+        if (ev.keyCode === 229 && !this._isComposing) this._open229Key();
         return false;
       }
       if (ev.keyCode === 16 || ev.keyCode === 17 || ev.keyCode === 18) {
@@ -618,11 +654,7 @@ export class CompositionHelper {
     if (ev.keyCode === 229) {
       // If the "composition character" is used but gets to this point it means a non-composition
       // character (eg. numbers and punctuation) was pressed when the IME was active.
-      if (this.platform.isAppleWebKit) {
-        this._expireOpen229Keys();
-        this._open229Keys++;
-        this._last229KeyAt = performance.now();
-      }
+      this._open229Key();
       this._handleAnyTextareaChanges();
       return false;
     }
@@ -630,9 +662,16 @@ export class CompositionHelper {
     return true;
   }
 
-  /** Release an open Apple WebKit 229 key once all pending keys have lifted. */
+  private _open229Key(): void {
+    if (!this._editsComeLate) return;
+    this._expireOpen229Keys();
+    this._open229Keys++;
+    this._last229KeyAt = performance.now();
+  }
+
+  /** Release an open 229 key once all pending keys have lifted. */
   public keyup(ev: KeyboardEvent): void {
-    if (!this.platform.isAppleWebKit || this._open229Keys === 0) return;
+    if (!this._editsComeLate || this._open229Keys === 0) return;
     if (MODIFIER_KEYS.includes(ev.keyCode)) return;
     this._open229Keys = Math.max(0, this._open229Keys - 1);
     if (this._open229Keys === 0) this._pendingTextareaChange?.(false);
@@ -712,6 +751,8 @@ export class CompositionHelper {
           } finally {
             this._notePending();
           }
+          // the last commit alone: one behind it still takes along what the key puts in
+          if (this._open229Keys > 0 && this._pendingSends.length === 0 && !this._isComposing && !this._pendingTextareaChange) this._handleAnyTextareaChanges();
         }
       }, 0);
     }
@@ -746,6 +787,8 @@ export class CompositionHelper {
   private _handleAnyTextareaChanges(): void {
     const oldValue = this._textarea.value;
     const caret = this._textarea.selectionEnd ?? oldValue.length;
+    // what stands selected for a copy goes with this edit, and the pty has none of it
+    const sent = oldValue === this._staged ? oldValue.substring(0, this._textarea.selectionStart ?? caret) : oldValue;
     const change = (keepIfUnchanged = false, lineBreak = false): boolean => {
       if (this._pendingTextareaChange !== change) return false;
       // Ignore if a composition has started since the timeout
@@ -775,7 +818,7 @@ export class CompositionHelper {
         // longer a substring: replace(oldValue, '') would resend the whole line.
         // Keep the shared prefix and replace only the edited suffix. Compare code
         // points so an emoji is never split into two surrogate halves.
-        const before = Array.from(oldValue);
+        const before = Array.from(sent);
         const after = Array.from(newValue);
         let prefix = 0;
         while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix++;
@@ -788,7 +831,7 @@ export class CompositionHelper {
       return true;
     };
     this._pendingTextareaChange = change;
-    setTimeout(() => change(this.platform.isAppleWebKit && this._open229Keys > 0), 0);
+    setTimeout(() => change(this._open229Keys > 0), 0);
   }
 
   /**
@@ -805,7 +848,7 @@ export class CompositionHelper {
     const sending = this._sending ? echo.provisional.indexOf(this._sending) : -1;
     if (sending !== -1) echo.provisional.splice(sending, 1);
     echo.sent.push(send);
-    this._drawEcho();
+    this.host.requestFrame?.();
     this.updateCompositionElements(true);
   }
 
@@ -815,7 +858,7 @@ export class CompositionHelper {
     if (!at) return undefined;
     const entry: EchoProvisional = { text };
     (this._echo ??= { x: at.x, y: at.y, sent: [], provisional: [] }).provisional.push(entry);
-    this._drawEcho();
+    this.host.requestFrame?.();
     this.updateCompositionElements(true);
     return entry;
   }
@@ -836,10 +879,8 @@ export class CompositionHelper {
     // the commit being sent: what it sends replaces its provisional text
     const held = echo ? textOf(echo.sent) + textOf(echo.provisional.filter((entry) => entry !== this._sending)) : '';
     const width = displayWidth(held + data);
-    const cell = this.host.cell();
-    // a row's end wraps the text where this layer does not follow it, and a cell out of view is not drawn
-    if (at.x + width >= this.host.cols() || this._cursorPosition(at.x, at.y, cell).offscreen
-      || this._cursorPosition(at.x + width, at.y, cell).offscreen) {
+    // its echo is looked for in one row, and what is out of view is not drawn
+    if (at.x + width >= this.host.cols() || !this._shows(at.x, at.y) || !this._shows(at.x + width - 1, at.y)) {
       this._dropEcho();
       return undefined;
     }
@@ -857,24 +898,28 @@ export class CompositionHelper {
 
   /**
    * A frame was drawn: the sent characters the screen now shows in the cells they were typed in are let go, in order,
-   * and the rest stays held. The cursor tells nothing here: herdr's redraw of a pane can come in parts, the cursor
+   * and the rest stays held. The cursor alone tells nothing here: herdr's redraw of a pane can come in parts, the cursor
    * already past the text or parked elsewhere before the part that draws its row. Only a frame that drew output
    * (`output`) is the pty's answer: one that drew only what is held here changed no cell of the screen, so it shows no
    * echo (a syllable already in that cell is not this one's) and starts no send's hold.
    */
   public echoDrawn(output: boolean): void {
     const echo = this._echo;
-    if (!echo || this.dropEchoOffCursor() || !output) return;
+    const cursor = this.host.cursor();
+    if (!echo || this.dropEchoOffCursor() || !output || !cursor) return;
     const sent = graphemes(textOf(echo.sent));
-    let shown = 0;
-    let released = 0;
-    let x = echo.x;
-    // a held space is shown by a blank cell as by its own
-    while (shown < sent.length && (sent[shown]!.trim() === '' || this.host.cellText?.(x, echo.y) === sent[shown])) {
-      x += displayWidth(sent[shown]!);
-      released += Array.from(sent[shown++]!).length;
-    }
-    this._releaseEcho(echo, released);
+    /** how many of them the screen shows from there on: a held space is shown by a blank cell as by its own */
+    const shownFrom = (x: number, y: number): number => {
+      let count = 0;
+      while (count < sent.length && (sent[count]!.trim() === '' || this.host.cellText?.(x, y) === sent[count])) x += displayWidth(sent[count++]!);
+      return count;
+    };
+    // a program that broke its line before the word has it elsewhere, right before the cursor: in another row, or in this
+    // one again where the lines above went up for it
+    const moved = sent.length > 0 && (cursor.y !== echo.y || cursor.x < echo.x) && shownFrom(cursor.x - displayWidth(sent.join('')), cursor.y) === sent.length;
+    const shown = moved ? sent.length : shownFrom(echo.x, echo.y);
+    this._releaseEcho(echo, Array.from(sent.slice(0, shown).join('')).length);
+    if (moved) Object.assign(echo, { x: cursor.x, y: cursor.y });
     // the first frame drawn with output after a send still held: its hold begins here, and no later frame moves it
     for (const send of echo.sent) send.hold ??= setTimeout(() => this._letGoEcho(send), ECHO_HOLD_MS);
     if (shown > 0) this._drawOrDropEcho(echo);
@@ -920,7 +965,7 @@ export class CompositionHelper {
 
   private _drawOrDropEcho(echo: NonNullable<CompositionHelper['_echo']>): void {
     if (echo.sent.length === 0 && echo.provisional.length === 0) this._dropEcho();
-    else this._drawEcho();
+    else this.host.requestFrame?.();
   }
 
   private _dropEcho(): void {
@@ -930,41 +975,8 @@ export class CompositionHelper {
       clearTimeout(send.hold);
     }
     this._echo = undefined;
-    this._drawEcho();
-    this.updateCompositionElements(true);
-  }
-
-  /** What is held changed: the renderer draws it in the next frame (heldCells), with the rows' own glyphs. */
-  private _drawEcho(): void {
     this.host.requestFrame?.();
-    this._drawEchoView();
-  }
-
-  /**
-   * Where the rows' renderer is hidden (rows folded to the view's width, drawn as DOM text from the screen), held text is
-   * drawn in its own view at its cell, in the colours of the text its echo draws (terminal.css).
-   */
-  private _drawEchoView(): void {
-    const echo = this._echo;
-    const view = this._echoView;
-    if (!echo || this.host.rowsShown?.() !== false) {
-      view.textContent = '';
-      view.classList.remove('active');
-      view.style.display = 'none';
-      return;
-    }
-    const cell = this.host.cell();
-    const at = this._cursorPosition(echo.x, echo.y, cell);
-    const font = this.host.font();
-    view.style.left = at.left + 'px';
-    view.style.top = at.top + 'px';
-    view.style.height = cell.height + 'px';
-    view.style.lineHeight = cell.height + 'px';
-    view.style.fontFamily = font.family;
-    view.style.fontSize = font.size + 'px';
-    view.textContent = textOf(echo.sent) + textOf(echo.provisional);
-    view.classList.add('active');
-    view.style.display = 'flex';
+    this.updateCompositionElements(true);
   }
 
   /**
@@ -976,37 +988,53 @@ export class CompositionHelper {
    * preedit itself where the rows cannot (_drawnPreedit). `live`: the frame shows the cursor's row; on no other is
    * anything drawn.
    */
-  public heldCells(live = true): { readonly y: number; readonly cells: readonly PredictedCell[]; readonly cursor: { readonly x: number; readonly y: number } } | undefined {
+  public heldCells(live = true): HeldCells | undefined {
     const echo = this._echo;
     const held = echo ? textOf(echo.sent) + textOf(echo.provisional) : '';
     const start = !live ? null : echo ? { x: echo.x, y: echo.y } : this.host.cursor();
-    const preedit = start ? this._drawnPreedit(start.x + displayWidth(held)) : '';
-    this._compositionView.toggleAttribute('data-drawn', preedit !== '');
-    if (!start || (!echo && !preedit)) return undefined;
-    const cells: PredictedCell[] = [];
-    let x = start.x;
-    for (const character of graphemes(held + preedit)) {
+    const cells = (text: string): HeldCells | undefined => start && text ? this._cellsFrom(start, text) : undefined;
+    const preedit = this._drawnPreedit();
+    const all = preedit ? cells(held + preedit) : undefined;
+    this._compositionView.toggleAttribute('data-drawn', all !== undefined);
+    return all ?? cells(held);
+  }
+
+  /** `text` in the cells from there on, and in the next rows where the terminal breaks it; nothing where its end would not be seen. */
+  private _cellsFrom(start: { readonly x: number; readonly y: number }, text: string): HeldCells | undefined {
+    let { x, y } = start;
+    const rows = new Map<number, HeldCell[]>();
+    for (const character of graphemes(text)) {
       const width = displayWidth(character);
-      const last = cells[cells.length - 1];
+      if (x + width > this.host.cols()) { x = 0; y += 1; }
+      const row = rows.get(y) ?? [];
+      const last = row[row.length - 1];
       // a mark that takes no column of its own is drawn with the character before it
-      if (width === 0 && last) cells[cells.length - 1] = { ...last, text: last.text + character };
-      else if (width > 0) cells.push(width === 2 ? { x, text: character, wide: true, held: true } : { x, text: character, held: true });
+      if (width === 0 && last) row[row.length - 1] = { ...last, text: last.text + character };
+      else if (width > 0) row.push(width === 2 ? { x, text: character, wide: true } : { x, text: character });
+      if (row.length > 0) rows.set(y, row);
       x += width;
     }
-    return { y: start.y, cells, cursor: { x, y: start.y } };
+    return y < this.host.rows() && this._shows(start.x, start.y) && this._shows(x - 1, y) ? { rows, cursor: { x, y } } : undefined;
+  }
+
+  /** Whether a cell is in view. In rows folded to the width of their box every column is. */
+  private _shows(x: number, y: number): boolean {
+    const bounds = this._inputViewportBounds, { width, height } = this.host.cell();
+    if (!bounds || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return true;
+    // a part of a pixel hides nothing
+    return (this.host.folded?.() || (x * width > bounds.left - 1 && (x + 1) * width < bounds.right + 1)) && y * height > bounds.top - 1 && (y + 1) * height < bounds.bottom + 1;
   }
 
   /**
-   * The preedit the rows draw from column `x`: none where the composition view shows it instead, as it did before: rows
-   * folded to the view's width, a masked prompt, a preedit past the row's end, with a control in it, or with a mark that
-   * stands alone (a cell drawn from it would not be what the input method shows).
+   * The preedit the rows draw: none where the composition view shows it instead, as it did before: a masked prompt, a
+   * preedit with a control in it, or with a mark that stands alone (a cell drawn from it would not be what the input
+   * method shows). So it does for one whose end lies out of view (_cellsFrom).
    */
-  private _drawnPreedit(x: number): string {
+  private _drawnPreedit(): string {
     const view = this._compositionView;
     const text = view.classList.contains('active') ? view.textContent ?? '' : '';
-    if (!text || CONTROL.test(text) || this.host.rowsShown?.() === false || this.host.secretUp?.()) return '';
-    if (graphemes(text).some((character) => displayWidth(character) === 0)) return '';
-    return x + displayWidth(text) <= this.host.cols() ? text : '';
+    if (!text || CONTROL.test(text) || this.host.secretUp?.()) return '';
+    return graphemes(text).some((character) => displayWidth(character) === 0) ? '' : text;
   }
 
   /** The preedit changed or closed: its view shows it until the next frame draws it in the rows (heldCells). */

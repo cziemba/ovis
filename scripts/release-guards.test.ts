@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { check, DEPLOYED_FILE, gatesAt, WORKER_SOURCES, workerFingerprint, workerProblems } from "./release-guards.ts";
+import { check, DEPLOYED_FILE, gatesAt, siteFileProblems, WORKER_SOURCES, workerFingerprint, workerProblems } from "./release-guards.ts";
 import { ARTIFACT_KINDS, gateProblems, GATES_FILE, readArtifactKinds, readGates, treeGateProblems } from "./release-gates.ts";
 
 const made: string[] = [];
@@ -38,6 +38,24 @@ describe("workerProblems", () => {
     expect(workerFingerprint([answers("./old/"), "s"])).not.toBe(workerFingerprint([answers("./new/"), "s"]));
     // a package import is code, not a place: it is kept as written
     expect(workerFingerprint([worker("../packages/protocol/").replace('"../packages/protocol/telemetry.ts"', '"telemetry.ts"'), "export const schema = 1;"])).not.toBe(before);
+  });
+});
+
+describe("siteFileProblems", () => {
+  const link = (name: string) => `/${name} https://github.com/ovis-sh/ovis/releases/latest/download/${name} 302\n`;
+  const tree = (redirects: string | null) => (path: string) =>
+    ({ "ovis-site/_redirects": redirects, ".github/workflows/release.yml": "server_files=(ovis-server-linux-x64 ovis-server-windows-x64.exe)" })[path] ?? null;
+
+  it("refuses a release without a file that ovis.sh hands out of the latest one, naming each once", () => {
+    const [problem, ...rest] = siteFileProblems(tree(link("Ovis-mac-arm64.dmg") + link("ovis-server-linux-x64") + link("Ovis-win-x64.exe") + "/Ovis.exe https://github.com/ovis-sh/ovis/releases/latest/download/Ovis-win-x64.exe 302\n"));
+    expect(rest).toEqual([]);
+    expect(problem).toContain("hands out Ovis-mac-arm64.dmg, Ovis-win-x64.exe of");
+  });
+
+  it("passes a site that hands out only what the release attaches, a page, or nothing", () => {
+    expect(siteFileProblems(tree(link("ovis-server-windows-x64.exe")))).toEqual([]);
+    expect(siteFileProblems(tree("/Ovis-mac-arm64.dmg / 302\n"))).toEqual([]);
+    expect(siteFileProblems(tree(null))).toEqual([]);
   });
 });
 
@@ -249,6 +267,35 @@ describe("check", () => {
 
   it("leaves any tree whose version is already released alone, whatever it changed", () => {
     expect(check(released({ "apps/host/index.ts": "b", "apps/telemetry/worker.ts": "new" }), false)).toEqual({ version: null, problems: [] });
+  });
+
+  it("uses origin's release tag names in CI without fetching them into the checkout", () => {
+    const origin = released({ "apps/host/index.ts": "second" });
+    const dir = released({ "apps/telemetry/worker.ts": "changed" });
+    run(dir, "remote", "add", "origin", origin);
+    run(dir, "tag", "-d", "v1.0.0");
+    expect(check(dir, false, undefined, "origin")).toEqual({ version: null, problems: [] });
+    expect(() => run(dir, "show-ref", "--verify", "refs/tags/v1.0.0")).toThrow();
+
+    releasePr(dir);
+    run(dir, "tag", "v1.1.0");
+    run(origin, "tag", "v1.1.0-beta.1");
+    const candidate = check(dir, false, "HEAD^", "origin");
+    expect(candidate.version).toBe("1.1.0");
+    expect(candidate.problems[0]).toContain("Worker");
+    run(origin, "tag", "-a", "v1.1.0", "-m", "released");
+    expect(check(dir, false, "HEAD^", "origin")).toEqual({ version: null, problems: [] });
+  });
+
+  it("fails closed when the remote tag list is missing or empty even with a local release tag", () => {
+    const dir = released({ "apps/host/index.ts": "second" });
+    const empty = mkdtempSync(join(tmpdir(), "release-tags-"));
+    made.push(empty);
+    run(empty, "init", "-q", "--bare");
+    run(dir, "remote", "add", "origin", empty);
+    expect(() => check(dir, false, undefined, "origin")).toThrow("No release tags");
+    run(dir, "remote", "set-url", "origin", join(empty, "missing"));
+    expect(() => check(dir, false, undefined, "origin")).toThrow("Could not list release tags");
   });
 
   it("fails a release whose tree holds a gate's first half without the rest", () => {

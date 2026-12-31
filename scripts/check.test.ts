@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { checkWithActionlintFixture } from "./check-actionlint-fixture.ts";
 import { tlaSinceArgs, withBuiltClient, CI_NODE_MAJOR, TEMP_FREE_FILES_MIN, tempFolders, tempShortage, DESK_WAIT_MS, HOST_LIMITS, MAX_LOCK_PORT, MAX_RUNS_LIMIT, acquire, acquireWaiting, takeTicket, ticketDesk, ticketPorts, applyHostLimits, checkoutIdentity, describeGroup, describeHolders, endGroup, holdFile, isolate, isolateParent, lock, lockPort, maxRuns, needsLock, plan, processStart, slotPort, slotsDir, takeoverLock, stopSessions, teardown, waitSeconds, warnNodeVersionMismatch } from "./check.ts";
 import { sanitizeCommand } from "./check-command.ts";
+import { quietPort } from "./quiet-port.ts";
 
 const made: string[] = [];
 afterEach(() => { for (const path of made.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -274,15 +275,8 @@ describe("isolate", () => {
 });
 
 describe("lock", () => {
-  const freePort = async (): Promise<number> => {
-    const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-    const port = probe.port;
-    probe.stop(true);
-    return port;
-  };
-
   it("lets one run in, names the run that holds it, and is free again once released", async () => {
-    const port = await freePort();
+    const port = quietPort();
     const first = await lock(port, 111);
     expect("release" in first).toBe(true);
     expect(await lock(port, 222)).toEqual({ heldBy: 111 });
@@ -302,7 +296,7 @@ describe("lock", () => {
   });
 
   it("is free again once the run that held it is killed", async () => {
-    const port = await freePort();
+    const port = quietPort();
     const holder = Bun.spawn([process.execPath, "-e", `const { lock } = await import(${JSON.stringify(fileURLToPath(new URL("./check.ts", import.meta.url)))}); await lock(${port}, 111, "/a"); console.log("HELD"); setInterval(() => {}, 1000);`], { stdout: "pipe" });
     try {
       const reader = holder.stdout.getReader();
@@ -954,10 +948,10 @@ describe("slots", () => {
   });
 
   it("lets a CI host's own limits replace the workflow's, and leaves them when the host names none", () => {
-    const workflow = { CHECK_MAX_RUNS: "3", HERDR_TEST_SHARDS: "4", BROWSER_WORKERS: "6", UNIT_TEST_WORKERS: "4" };
-    const host: Record<string, string | undefined> = { ...workflow, CHECK_HOST_MAX_RUNS: "6", CHECK_HOST_TEST_SHARDS: "8", CHECK_HOST_BROWSER_WORKERS: "12", CHECK_HOST_UNIT_WORKERS: "" };
+    const workflow = { CHECK_MAX_RUNS: "3", HERDR_TEST_SHARDS: "4", UNIT_TEST_WORKERS: "4" };
+    const host: Record<string, string | undefined> = { ...workflow, CHECK_HOST_MAX_RUNS: "6", CHECK_HOST_TEST_SHARDS: "8", CHECK_HOST_UNIT_WORKERS: "" };
     applyHostLimits(host);
-    expect(host).toMatchObject({ CHECK_MAX_RUNS: "6", HERDR_TEST_SHARDS: "8", BROWSER_WORKERS: "12", UNIT_TEST_WORKERS: "4" });
+    expect(host).toMatchObject({ CHECK_MAX_RUNS: "6", HERDR_TEST_SHARDS: "8", UNIT_TEST_WORKERS: "4" });
     expect(maxRuns(host, 4)).toBe(6);
     const plain: Record<string, string | undefined> = { ...workflow };
     applyHostLimits(plain);
@@ -1968,7 +1962,6 @@ describe("check CLI", () => {
       name: "check-cli-fixture",
       scripts: {
         "generate:types": noOp,
-        "generate:themes": noOp,
         typecheck: noOp,
         lint: noOp,
         "verify:tla": noOp,
@@ -2011,7 +2004,6 @@ describe("check CLI", () => {
       name: "check-cli-fixture",
       scripts: {
         "generate:types": noOp,
-        "generate:themes": noOp,
         typecheck: noOp,
         lint: noOp,
         "verify:tla": noOp,
@@ -2044,7 +2036,7 @@ describe("check CLI", () => {
     rmSync(join(cwd, "dist"), { recursive: true });
     writeFileSync(join(cwd, "package.json"), JSON.stringify({
       name: "check-cli-fixture",
-      scripts: { "generate:types": noOp, "generate:themes": noOp, typecheck: noOp, lint: noOp, "verify:tla": noOp, build: noOp, "test:unit": noOp },
+      scripts: { "generate:types": noOp, typecheck: noOp, lint: noOp, "verify:tla": noOp, build: noOp, "test:unit": noOp },
     }));
     const missingBuild = runCheck();
     expect(missingBuild.status).toBe(1);
@@ -2066,7 +2058,6 @@ describe("check CLI", () => {
       name: "check-cli-fixture",
       scripts: {
         "generate:types": 'node -e "require(\'node:fs\').writeFileSync(\'ran\',\'\')" --',
-        "generate:themes": noOp,
         typecheck: noOp,
         lint: noOp,
         "verify:tla": noOp,
@@ -2105,7 +2096,6 @@ describe("check CLI", () => {
       name: "check-cli-fixture",
       scripts: {
         "generate:types": noOp,
-        "generate:themes": noOp,
         typecheck: noOp,
         lint: noOp,
         "verify:tla": noOp,
@@ -2145,7 +2135,6 @@ describe("check CLI", () => {
       name: "check-cli-fixture",
       scripts: {
         "generate:types": noOp,
-        "generate:themes": noOp,
         typecheck: 'node -e "const fs=require(\'node:fs\');fs.writeFileSync(\'node_modules/pc-row-rule\',String(process.env.OVIS_PC_ROW_RULE));fs.readFileSync(\'node_modules/handshake\');process.exit(2)"',
         lint: noOp,
         "verify:tla": 'node -e "require(\'node:fs\').writeFileSync(\'node_modules/tla-args\',process.argv.slice(1).join(\' \'))" --',
@@ -2185,7 +2174,6 @@ describe("check CLI", () => {
       name: "check-cli-fixture",
       scripts: {
         "generate:types": noOp,
-        "generate:themes": noOp,
         typecheck: noOp,
         lint: noOp,
         "verify:tla": 'node -e "require(\'node:fs\').writeFileSync(\'node_modules/tla-args\',process.argv.slice(1).join(\' \'));process.exit(3)" --',

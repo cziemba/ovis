@@ -2,7 +2,7 @@ import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { GhosttyTerminal } from "./terminal.ts";
 import { GhosttyEngine } from "../../ghostty-wasm/engine.ts";
 import { GhosttyVt } from "./vt.ts";
-import { NO_PREDICTION, type PredictionPatch, type PredictStatus } from "../terminalInput/predict.ts";
+import { NO_HELD, type HeldPatch } from "../terminalInput/composition.ts";
 import { dispatch, fixture } from "../terminalInput/testDom.test.ts";
 
 interface MinimalEl {
@@ -465,14 +465,14 @@ test("a frame drawn for the native scroller tells the input layer it was drawn, 
   const priv = term as unknown as {
     vt: GhosttyVt;
     renderer: { drawNative(): boolean; setPatch(): void; shift(): void; dispose(): void };
-    inputLayer: { drawn(): void; predictFrame(): PredictionPatch; predictionPainted(): void; predictionStatus(): PredictStatus; dispose(): void };
+    inputLayer: { drawn(): void; heldFrame(): HeldPatch; dispose(): void };
     nativeScrollOn: boolean;
     written: boolean;
     draw(): void;
   };
   priv.vt = vt;
   priv.renderer = { drawNative: () => true, setPatch() {}, shift() {}, dispose() {} };
-  priv.inputLayer = { drawn, predictFrame: () => NO_PREDICTION, predictionPainted() {}, predictionStatus: () => "off", dispose() {} };
+  priv.inputLayer = { drawn, heldFrame: () => NO_HELD, dispose() {} };
   priv.nativeScrollOn = true;
   vt.write("\uc548");
   priv.written = true;
@@ -513,7 +513,7 @@ test("a native scroll back off the cursor lets go of a held syllable at once, be
     dispatch(textarea, "compositionend", { data: "\uc548" });
     jest.advanceTimersByTime(1);
     // what the next frame draws for the held text
-    const held = () => [...input.term.predictFrame().rows.values()].flat().map((cell) => cell.text).join("");
+    const held = () => [...input.term.heldFrame().rows.values()].flat().map((cell) => cell.text).join("");
     expect([input.sent, held()]).toEqual([["\uc548"], "\uc548"]);
     priv.handleNativeScroll(10, 0);
     expect(held()).toBe("");
@@ -561,4 +561,41 @@ test("a native scroll read before the frame that lays out new output counts the 
   priv.handleNativeScroll(0, 0);
   expect(priv.fromBottom).toBe(0);
   term.dispose();
+});
+
+test("while a screen is painted anew the last frame stays, and an engine that breaks down then holds nothing up", async () => {
+  const t = await framedTerminal(40, 6), { term } = t, painted = { text: "another one", letters: 3, empty: 0 };
+  term.write("one\r\ntwo");
+  t.until(64);
+  expect(term.makeRoom(painted, 40, 6)).toBe(true);
+  const drawn = t.drawn.length;
+  t.until(160);
+  expect(t.drawn.length).toBe(drawn);
+  term.write("one", () => term.paintDone());
+  t.until(256);
+  expect(t.drawn.length).toBeGreaterThan(drawn);
+
+  // nor while it takes the size, which moves the view of who has scrolled up
+  term.write("\r\nrow".repeat(40), () => { term.scrollLines(-10); });
+  t.until(320);
+  const before = t.drawn.length, resize = spyOn(term, "resize").mockImplementation(() => { term.scrollLines(-1); t.until(400); });
+  term.makeRoom(painted, 40, 6);
+  resize.mockRestore();
+  expect(t.drawn.length).toBe(before);
+  term.paintDone();
+  t.until(464);
+  expect(t.drawn.length).toBeGreaterThan(before);
+
+  const breaks = spyOn(GhosttyVt.prototype, "history").mockImplementation(() => { throw new Error("trapped"); });
+  let went = false;
+  try {
+    expect(term.makeRoom(painted, 40, 6)).toBe(true);
+    expect(term.reads()).toBeNull();
+    term.write("more", () => { went = true; });
+    t.until(528);
+    expect(went).toBe(true);
+  } finally {
+    breaks.mockRestore();
+    term.dispose();
+  }
 });

@@ -7,15 +7,15 @@ import { beforeCursor, cursorRow, echoed, forgetTyped, noteTyped, rememberOnceEc
 import { bracketTextForPaste } from "./terminalInput/clipboard.ts";
 import { terminalScreen } from "./terminalScreen.ts";
 
-/** How the program in the pane wants its keys: arrows as ESC O (vim, less), and xterm's modifyOtherKeys, 0 when it did not ask. */
-export interface KeyModes { arrows: boolean; otherKeys: number }
+/** How the program in the pane wants its keys: arrows as ESC O (vim, less), and xterm's modifyOtherKeys, 0 when it did not ask. `console`: the agent on a console of Windows, null for another program there. */
+export interface KeyModes { arrows: boolean; otherKeys: number; console?: { agent: string | null } | undefined }
 
 const FINAL: Readonly<Record<string, string>> = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D", F1: "P", F2: "Q", F3: "R", F4: "S" };
 
 /** What `key` (one of KEY_BAR_KEYS or one character) sends when it is pressed with `held`. */
-export function keyBytes(key: string, held: StickyModifiers, { arrows, otherKeys }: KeyModes): string {
+export function keyBytes(key: string, held: StickyModifiers, { arrows, otherKeys, console: windows }: KeyModes): string {
   const fixed = /^ctrl-([a-z])$/.exec(key)?.[1];
-  if (fixed) return keyBytes(fixed, { ...held, ctrl: true }, { arrows, otherKeys });
+  if (fixed) return keyBytes(fixed, { ...held, ctrl: true }, { arrows, otherKeys, console: windows });
   const plain = keyBarInputSequence(key, arrows) ?? key;
   if (!hasModifiers(held)) return plain;
   const { ctrl, alt, shift } = held;
@@ -26,9 +26,10 @@ export function keyBytes(key: string, held: StickyModifiers, { arrows, otherKeys
   if (navigation !== null) return navigation;
   switch (key) {
     // Shift+Enter is the new line of every agent, as Alt+Enter has always been typed
-    case "Enter": return ctrl ? ctrlEnterSequence(otherKeys, false, null) ?? plain : "\x1b\r";
+    case "Enter": return ctrl ? ctrlEnterSequence(otherKeys, windows !== undefined, windows?.agent ?? null) ?? plain : "\x1b\r";
     case "Tab": return shift ? "\x1b[Z" : plain;
-    case "Backspace": return ctrl ? "\x17" : alt ? "\x1b\x7f" : plain;
+    // the word: the line editor of Windows' own PowerShell (5.1) reads ^H as this very key, and has no ^W
+    case "Backspace": return ctrl ? windows ? "\b" : "\x17" : alt ? "\x1b\x7f" : plain;
     case "Escape": case "BackTab": return plain;
   }
   const letter = shift ? plain.toUpperCase() : plain;
@@ -50,8 +51,10 @@ const ENTER_AFTER_MS = 150;
 export interface TypingOptions {
   touch: boolean;
   agent: () => string | null;
-  /** what the person typed, pasted or clicked, as the program is to read it. `mouse`: it is a report of the mouse */
-  typed: (bytes: Uint8Array<ArrayBuffer>, mouse: boolean) => void;
+  /** it is a console of Windows (keys.ts, ctrlEnterSequence) */
+  isConsole: () => boolean;
+  /** what the person typed, pasted or clicked, as the program is to read it. `mouse`: it is a report of the mouse; `whole`: a line that is sent, whose Enter comes next */
+  typed: (bytes: Uint8Array<ArrayBuffer>, mouse: boolean, whole: boolean) => void;
   /** a key pressed on the terminal: false keeps it from the program */
   key: (event: KeyboardEvent) => boolean;
   /** Ctrl, Alt and Shift held on a key bar for the next key; `used` when that was pressed */
@@ -73,7 +76,7 @@ export function attachTyping(term: GhosttyTerminal, host: HTMLElement, secret: (
     otherKeys = modifyOtherKeysLevel(otherKeys, final, params);
     return false;
   });
-  const modes = (): KeyModes => ({ arrows: term.modes.applicationCursorKeysMode, otherKeys });
+  const modes = (): KeyModes => ({ arrows: term.modes.applicationCursorKeysMode, otherKeys, console: options.isConsole() ? { agent: options.agent() } : undefined });
   const pasteMs = (): number | undefined => term.modes.bracketedPasteMode ? PASTE_MS[options.agent() ?? ""] : undefined;
 
   // ── What comes out of the engine, and what is said for it ──
@@ -111,21 +114,22 @@ export function attachTyping(term: GhosttyTerminal, host: HTMLElement, secret: (
     const typed = said(data);
     if (typed === null) return;
     if (!byMouse) noteTyped(options.pc, options.pane, typed, secret(), (line) => echoed(beforeCursor(text.active()), line));
-    options.typed(utf8.encode(typed), byMouse);
+    options.typed(utf8.encode(typed), byMouse, whole);
   });
   // a mouse report in the old encoding: one byte a character
   term.onBinary((data) => {
     byPerson = false;
-    options.typed(Uint8Array.from(data, (letter) => letter.charCodeAt(0)), true);
+    options.typed(Uint8Array.from(data, (letter) => letter.charCodeAt(0)), true, false);
   });
 
   // ── Keys the engine types as less than they are ──
   term.onKey(({ key, domEvent: event }) => {
     const { ctrlKey: ctrl, altKey: alt, shiftKey: shift, metaKey: meta } = event;
     instead = null;
-    if (event.isComposing || event.keyCode === 229) return;
+    // what an input method keeps for itself comes as 229. Any other key is that key, with a word still open too (Gboard): the engine has sent the word before it
+    if (event.keyCode === 229) return;
     const by = event.key === "Enter" && key === "\r" && !alt && !meta && ctrl !== shift ? keyBytes("Enter", { ctrl, alt, shift }, modes())
-      : event.key === "Backspace" && !alt && !shift && ctrl && !meta ? "\x17"
+      : event.key === "Backspace" && !alt && !shift && ctrl && !meta ? keyBytes("Backspace", { ctrl, alt, shift }, modes())
       // the line, as everywhere on a Mac
       : event.key === "Backspace" && !alt && !shift && mac && meta && !ctrl ? "\x15"
       : alt && !ctrl && !meta ? altOtherKeySequence(event, key, otherKeys) : null;
@@ -150,7 +154,7 @@ export function attachTyping(term: GhosttyTerminal, host: HTMLElement, secret: (
   };
   // the engine leaves Cmd and an arrow alone
   on("keydown", (event) => {
-    if (!mac || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (!mac || event.defaultPrevented || event.keyCode === 229 || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     const to = { ArrowLeft: "\x01", ArrowRight: "\x05" }[event.key];
     if (!to) return;
     event.preventDefault();
@@ -224,21 +228,21 @@ export function attachTyping(term: GhosttyTerminal, host: HTMLElement, secret: (
     try { term.paste(pasted); } finally { pasting = false; }
   };
   const press = (key: string, held: StickyModifiers): void => type(keyBytes(key, held, modes()));
-  let sent: Promise<void> = Promise.resolve(), over = false;
+  let sent: Promise<void> = Promise.resolve(), over = false, whole = false;
   return {
     type, paste, press, commit,
     /** Settles once the Enter of the last line is out. */
     sent: (): Promise<void> => sent,
-    /** A whole line, and the Enter that ends it. */
-    send: (line: string): void => {
-      const from = cursorRow(term);
-      if (line.includes("\n") || options.agent()) paste(line);
-      else type(line);
+    /** A whole line, and the Enter that ends it. One that was pasted may bring that end along: a second Enter could say yes to what the line asks. */
+    send: (written: string): void => {
+      const line = written.replace(/(?:\r\n?|\n)$/, ""), from = cursorRow(term);
+      whole = true;
+      try { if (line.includes("\n") || options.agent()) paste(line); else type(line); } finally { whole = false; }
       forgetTyped(options.pane);
       const enter = (): void => press("Enter", NO_STICKY_MODIFIERS);
       if (options.agent()) sent = new Promise((done) => { setTimeout(() => {
         // also of a line that was the last thing done here
-        if (over) options.typed(utf8.encode("\r"), false); else enter();
+        if (over) options.typed(utf8.encode("\r"), false, false); else enter();
         done();
       }, ENTER_AFTER_MS); });
       else enter();
@@ -246,6 +250,8 @@ export function attachTyping(term: GhosttyTerminal, host: HTMLElement, secret: (
     },
     /** before a whole new screen, which says anew what the program asked for */
     reset: (): void => { otherKeys = 0; },
+    /** what it asked for that the engine does not know of, in its own words */
+    asked: (): string => otherKeys > 0 ? `\x1b[>4;${otherKeys}m` : "",
     detach: (): void => {
       over = true;
       for (const undo of off) undo();

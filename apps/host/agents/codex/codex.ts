@@ -18,7 +18,7 @@ import { orWithoutTip, retriedWithoutTip, tipStripped, tipStrippedFor, tipView, 
 export { renderedCodexAnswer };
 import { type CodexFirstExchangeCandidate, normalizePrompt, codexExchanges, displayedFirstExchange, matchingCodexExchanges } from "./codex-first-exchange.ts";
 import { HELD_THREAD_LIMIT, heldThreadIds, tailSaid, scanSaid, HISTORY_BYTES, shownAnswers } from "./codex-held-threads.ts";
-import { rolloutHeader, ROLLOUT_NAME, codexPeersIn, storedCwdCondition, storeRolloutPath, compressedRollout, codexRolloutPath } from "./codex-rollout-paths.ts";
+import { primaryCodexRollout, rolloutHeader, ROLLOUT_NAME, codexPeersIn, storedCwdCondition, storeRolloutPath, compressedRollout, codexRolloutPath } from "./codex-rollout-paths.ts";
 import { CodexStoreChanged, defaultCodexHome, openCodexStore, storeUnchanged, paneProcessStore, certainProcessCodexHome, interactive } from "./codex-home.ts";
 import { remoteServer } from "./codex-remote-server.ts";
 import { codexProcessesOf, codexAgentInfo, openRollouts, ownServerRollout, servedRollouts, tmuxRollout } from "./codex-processes.ts";
@@ -465,8 +465,9 @@ export async function loadedRollouts(home: string, mode?: "display"): Promise<Ma
     db = opened.db;
     const list = [...ids.keys()];
     const hasSource = db.query("SELECT 1 FROM pragma_table_info('threads') WHERE name = 'source'").get() !== null;
+    // the ids alone are gone through in an index: the rows of a long list are hundreds of megabytes
     const rows = db.query<{ id: string; rollout_path: string; offered: number; subagent: number }, string[]>(
-      `SELECT id, rollout_path, (archived = 0 AND agent_role IS NULL${interactive(db)}) AS offered, (agent_role IS NOT NULL${hasSource ? " OR source LIKE '{\"subagent\":%'" : ""}) AS subagent FROM threads WHERE lower(id) IN (${list.map(() => "?").join(", ")})`,
+      `SELECT id, rollout_path, (archived = 0 AND agent_role IS NULL${interactive(db)}) AS offered, (agent_role IS NOT NULL${hasSource ? " OR source LIKE '{\"subagent\":%'" : ""}) AS subagent FROM threads WHERE id IN (SELECT id FROM threads WHERE lower(id) IN (${list.map(() => "?").join(", ")}))`,
     ).all(...list);
     opened.settled();
     if (mode === "display" && rows.length !== ids.size) return null;
@@ -1132,7 +1133,7 @@ async function transcriptPathAs(tipless: boolean, read: { tipped: boolean }, pan
   if (process.platform === "win32" && !attached) {
     const starts = new Map<number, number>();
     for (const { pid, started } of codexProcesses) if (started !== undefined) starts.set(pid, started);
-    const held = await windowsHeldFile({ sessions: join(home, "sessions"), depth: 4 }, codexProcesses.map(({ pid }) => pid), askedAt, paneId, undefined, starts);
+    const held = await windowsHeldFile({ sessions: join(home, "sessions"), depth: 4 }, codexProcesses.map(({ pid }) => pid), askedAt, paneId, undefined, starts, paths => primaryCodexRollout(paths, home));
     const path = held === null ? null : codexRolloutPath(held.name, home);
     // and the pane still runs the Codex that holds it: another may have come to the front while the first held on
     if (held !== null && path !== null && (await codexProcessesOf(paneId)).key === processes) {

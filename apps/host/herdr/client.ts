@@ -13,6 +13,7 @@ import type {
 } from "../../../packages/protocol/protocol.ts";
 import type { AgentInfo, AgentManifestInfo, AgentStartParams, PaneInfo, PaneLayoutSnapshot, PaneProcessInfo, PaneScrollInfo, TabInfo, WorkspaceInfo } from "../../../packages/protocol/runtime-api.ts";
 import type { HerdrMethod, HerdrMethods, SingleHerdrMethod, UntypedHerdrMethod } from "./methods.ts";
+import { withoutLeftOut } from "./left-out.ts";
 import type { HerdrIdentity } from "../../../packages/protocol/machines.ts";
 import { capabilities, runtimeIdentity } from "../runtime/capabilities.ts";
 import type { WorktreeInfo } from "../../../packages/hc/worktree-info.ts";
@@ -160,6 +161,11 @@ export function snapshotProcessInfo(pane: PaneInfo): PaneProcessInfo | undefined
 }
 
 export async function sessionSnapshot(socketPath?: string, timeoutMs?: number): Promise<SessionSnapshot> {
+  return withoutLeftOut(await wholeSnapshot(socketPath, timeoutMs));
+}
+
+/** The same with what today's Ovis does not show, as Collie's workspace: for who has to know of everybody, as before a folder is deleted. */
+export async function wholeSnapshot(socketPath?: string, timeoutMs?: number): Promise<SessionSnapshot> {
   const result = await herdrRpc<{ snapshot: SessionSnapshot; process_infos?: Record<string, PaneProcessInfo> }>("session.snapshot", {}, socketPath, timeoutMs);
   const infos = result.process_infos;
   if (infos) {

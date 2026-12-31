@@ -27,7 +27,7 @@ import { userHome } from "../../../../packages/protocol/user-home.ts";
 import { claudeAttachArgs, isClaudeCliScript, isNodeExecutable } from "./claude-argv.ts";
 import { transcriptContinuation } from "./claude-transcript-owner.ts";
 import { ConversationReadPending, ConversationUnavailable } from "../common/conversation-shared.ts";
-import { absent, AmbiguousClaudeStore, attachClientJob, attachedJobs, claudeMovedSession, claudeProcessRecord, claudeStoreKey, defaultClaudeConfigDir, environSource, isClaudeExecutable, isClaudeProcess, knownClaudeStores, MAX_JOB_STATE_BYTES, openClaudeFile, overrideSource, ownedClaudeFile, processClaudeConfigDir, processDirs, processRead, readSmallFile, recordState, SESSION_ID, type ClaudeSource, type SourceRead } from "./claude-sessions.ts";
+import { absent, AmbiguousClaudeStore, attachClientJob, attachedJobs, claudeMovedSession, claudeProcessRecord, claudesAtTerminal, claudeStoreKey, defaultClaudeConfigDir, environSource, isClaudeExecutable, isClaudeProcess, knownClaudeStores, MAX_JOB_STATE_BYTES, openClaudeFile, overrideSource, ownedClaudeFile, processClaudeConfigDir, processDirs, processRead, readSmallFile, recordState, SESSION_ID, type ClaudeSource, type SourceRead } from "./claude-sessions.ts";
 
 const MAX_PROJECT_NAME = 200;
 
@@ -87,7 +87,7 @@ async function hasRecordFile(home: string, pid: number): Promise<boolean> {
 export async function jobClaude(pid: number): Promise<JobProcess[] | null> {
   const job = await jobProcessesBelow(pid);
   if (job === null) return null;
-  const claude = job.filter((entry) => isClaudeProcess({ name: entry.name, argv: entry.argv, ...(entry.argv[0] === undefined ? {} : { argv0: entry.argv[0] }) }));
+  const claude = claudesAtTerminal(job.filter((entry) => isClaudeProcess({ name: entry.name, argv: entry.argv, ...(entry.argv[0] === undefined ? {} : { argv0: entry.argv[0] }) })));
   return claude.length === 1 ? claude : [];
 }
 
@@ -99,9 +99,10 @@ function stringHash(text: string): number {
 }
 
 export function claudeProjectDir(cwd: string): string {
-  const name = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+  const folder = cwd.normalize("NFC");
+  const name = folder.replace(/[^a-zA-Z0-9]/g, "-");
   if (name.length <= MAX_PROJECT_NAME) return name;
-  return `${name.slice(0, MAX_PROJECT_NAME)}-${Math.abs(stringHash(cwd)).toString(36)}`;
+  return `${name.slice(0, MAX_PROJECT_NAME)}-${Math.abs(stringHash(folder)).toString(36)}`;
 }
 
 async function folderIdentity(path: string): Promise<string> {

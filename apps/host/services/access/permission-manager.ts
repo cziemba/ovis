@@ -9,6 +9,7 @@ export const ACCOUNT_OWNER_ONLY = "Manage the account from this PC itself, or fr
 
 const DIRECT_PC_ACTIONS = new Map([
   ["/api/machines/address", "Add a PC by its address on this PC itself, or from a device paired with it directly."],
+  ["/api/machines/ssh", "Add a PC over SSH on this PC itself, or from a device paired with it directly."],
   ["/api/machines/ssh-candidates", "See the PCs this PC knows on this PC itself, or from a device paired with it directly."],
 ]);
 
@@ -24,8 +25,8 @@ export const proxyReadNeedsDrive = (path: string): boolean => REFUSED_AT_HUB.tes
 
 const readNeedsDrive = (path: string): boolean => REFUSED_AT_ADMISSION.test(path) || DRIVE_STARTS.test(path);
 
-/** What a watching device reads of the new Ovis (next/): what is open, what is said there, what is left of the accounts, what the PC has to do, and its own alerts. The files, and whatever comes next, need a driving one. */
-const NEXT_WATCHED = /^\/v1\/(?:(?:events|limits|load|alerts|here|counts)$|panes\/[^/]+\/(?:chat(?:\/|$)|terminal$))/;
+/** What a watching device reads of the new Ovis (next/): what is open, what is said and goes on there, what is left of the accounts, what the PC has to do, what one ought to know, and its own alerts. The files, and whatever comes next, need a driving one. */
+const NEXT_WATCHED = /^\/v1\/(?:(?:events|look|limits|load|notices|alerts|here|counts)$|panes\/[^/]+\/(?:chat(?:\/|$)|(?:terminal|browser|writing|work)$))/;
 
 export interface PermissionRefusal {
   route: "watch-refusal" | "drive-refusal" | "owner-refusal" | "open-refusal";
@@ -115,7 +116,7 @@ export class PermissionManager {
     // the new Ovis of this PC or of another one behind it: a watcher here watches there too
     const next = nextPath(pathname);
     // Watchers may change their own alert preferences and report connection metadata.
-    const ownPreferences = pathname === "/api/auth" || pathname === "/api/push/subscribe" || pathname === "/api/push/status" || pathname === "/api/connection-diagnostics" || pathname === "/v1/alerts" || pathname === "/v1/here" || pathname === "/v1/counts";
+    const ownPreferences = pathname === "/api/auth" || pathname === "/api/push/subscribe" || pathname === "/api/push/status" || pathname === "/api/connection-diagnostics" || pathname === "/v1/alerts" || pathname === "/v1/here" || pathname === "/v1/look" || pathname === "/v1/counts";
     const ownLink = facts.provisional && method === "POST" && pathname === "/api/account/link";
     if (this.readOnly && (readNeedsDrive(path) || next !== null && !NEXT_WATCHED.test(next) || mutating && !ownPreferences && !ownLink)) {
       return { route: "watch-refusal", code: "read_only", message: "this device can only watch" };
@@ -136,7 +137,7 @@ export class PermissionManager {
     if (pathname === "/api/account/move" && (!ownWindow || funnel)) {
       return { route: "owner-refusal", code: "owner_only", message: "Move this PC from its own window." };
     }
-    // Only a direct client may use this PC's SSH list or add a PC by address.
+    // Only a direct client may use this PC's SSH list or keys, or add a PC by address.
     if (access.level === "full" && (access.via === "open" || access.via === "relay")) {
       const message = DIRECT_PC_ACTIONS.get(pathname);
       if (message) return { route: "owner-refusal", code: "owner_only", message };

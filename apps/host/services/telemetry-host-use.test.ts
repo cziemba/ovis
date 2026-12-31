@@ -5,7 +5,7 @@ import { tempFolders } from "../../../packages/protocol/fs-test-helpers.ts";
 import type { PendingMessage } from "../../../packages/protocol/socket-frames.ts";
 import type { TelemetryCounts } from "../../../packages/protocol/telemetry.ts";
 import { NOTICE_VERSION } from "../../../packages/protocol/telemetry-notice.ts";
-import { FEATURE_REQUESTS } from "../../web/src/lib/featureUse.ts";
+import { FEATURE_REQUESTS } from "../../web/bridge/lib/featureUse.ts";
 import { SERVED } from "../routes/served-routes.test-helpers.ts";
 import { HOST_USE_ROUTES } from "./telemetry-host-use.ts";
 import { Telemetry } from "./telemetry.ts";
@@ -46,11 +46,11 @@ describe("what runs without a page, for the anonymous counts", () => {
     telemetry.host.request(call("ovis-sdk"), "/api/native-tasks/start", 200, false);
     telemetry.host.request(call("secret-program"), "/api/agents", 200, false);
     telemetry.host.request(call("mcp:secret-client"), "/api/agents", 200, false);
-    telemetry.host.request(call("mcp:secret-client", "POST", { "x-ovis-tool": "secret_tool" }), "/api/asks/create", 200, false);
+    telemetry.host.request(call("mcp:secret-client", "POST", { "x-ovis-tool": "secret_tool" }), "/api/audit", 200, false);
     telemetry.host.request(call("ovis-sdk"), "/api/delegations/create", 403, false);
     telemetry.host.request(call(null), "/api/native-tasks/start", 200, false);
     const told = today();
-    expect(told).toEqual({ counts: { agent_ask: 1, mcp_call: 1, sdk_call: 1, sdk_program: 1, task_start: 1 }, shown: ["mcp"] });
+    expect(told).toEqual({ counts: { mcp_call: 1, sdk_call: 1, sdk_program: 1, task_start: 1 }, shown: ["mcp"] });
     expect(JSON.stringify(telemetry.status())).not.toContain("secret");
   });
 
@@ -62,6 +62,19 @@ describe("what runs without a page, for the anonymous counts", () => {
     telemetry.host.request(page("/v1/events"), "/v1", 200, true);
     for (let i = 0; i < 2; i++) telemetry.host.request(page("/ws"), "/ws", 101, true);
     expect(today()?.counts).toEqual({ lan_https: 2 });
+  });
+
+  test("a page of a device that may only watch, which counts nothing itself, is counted by its connections alone", () => {
+    const { telemetry, today } = server(), ask = (path: string, status: number, watches: boolean): void => telemetry.host.request(new Request(`http://localhost${path}`), "/v1", status, false, watches);
+    ask("/v1/panes/p/chat", 200, true);
+    ask("/v1/panes/p/terminal", 101, true);
+    ask("/v1/events", 403, true);
+    ask("/v1/events", 200, false);
+    expect(today()?.counts).toEqual({});
+    ask("/v1/events", 200, true);
+    for (let i = 0; i < 2; i++) ask("/ws", 101, true);
+    // the range of three
+    expect(today()?.counts).toEqual({ watching_open: 2 });
   });
 
   test("a queued message is told once as waiting, as stuck when it was, and as how it ended", () => {

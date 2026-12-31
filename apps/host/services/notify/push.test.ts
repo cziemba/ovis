@@ -368,6 +368,39 @@ describe("push delivery", () => {
     expect(fake.received).toHaveLength(1);
   });
 
+  it("leaves to the new screens what they call a device for, and tells it all that they do not know of", async () => {
+    const push = subscribed(), wished: unknown[] = [], { endpoint } = fake.subscription;
+    push.besideNew({ has: (to) => to === endpoint, tells: (to, pc, name) => to === endpoint && `${pc} ${name}` === "local w1:p1", wish: (_, alerts) => { wished.push(alerts); }, drop: () => {} });
+    push.seed([{ ...pane("w1:p1", "working", "claude"), agent: "claude" }]);
+    await push.onStatus("w1:p1", "blocked");
+    await push.settled();
+    // it still has to be told, should it change over now
+    expect([fake.received.length, push.told(endpoint, "local", "w1:p1")]).toEqual([0, false]);
+    await push.onStatus("w1:p1", "working");
+    await push.onStatus("w1:p1", "done");
+    await push.onFailed("w1:p1");
+    await push.settled();
+    expect(fake.received).toHaveLength(0);
+    await push.onEnded("w1:p1");
+    await push.settled();
+    expect(fake.received.map(({ payload }) => payload.kind)).toEqual(["ended"]);
+    // in the form of their own, so that a press opens them
+    expect(fake.received[0]!.payload).toMatchObject({ mark: "ended", pane: "w1:p1", ws: "w1", text: fake.received[0]!.payload.body });
+    // a PC with an older Ovis, whose panes the new screens never see
+    push.seed([{ ...pane("w1:p1", "working", "claude"), agent: "claude" }], "old");
+    await push.onStatus("w1:p1", "blocked", "old");
+    await push.settled();
+    expect([fake.received.length, push.told(endpoint, "old", "w1:p1"), push.told("https://push.example/other", "old", "w1:p1")]).toEqual([2, true, false]);
+    // what somebody chooses here holds for those screens, and what they told of is told
+    push.subscribe(fake.subscription, { input: false, done: "off" });
+    expect(wished).toEqual([{ input: false, done: "off" }]);
+    push.subscribe(fake.subscription, { input: true, done: "off" });
+    await push.onStatus("w1:p1", "working");
+    await push.onStatus("w1:p1", "blocked");
+    push.tell(endpoint, "local", "w1:p1");
+    expect(push.told(endpoint, "local", "w1:p1")).toBe(true);
+  });
+
   it("tells of the next agent's terminal under the ID of one that ended, whose status came before any roster", async () => {
     const push = subscribed();
     push.seed([{ ...pane("w1:p1", "unknown", "claude"), agent: "claude", terminal_id: "term_1" }]);
@@ -473,6 +506,19 @@ describe("push delivery", () => {
 
     expect(response?.status).toBe(410);
     expect((await response?.json()).error.code).toBe("subscription_gone");
+  });
+
+  it("sends a test alert to a device of the caller's own alone", async () => {
+    const push = createPushService({ loopbackHttp: true, stateDir });
+    push.subscribe(fake.subscription, undefined, "phone");
+    const testAs = async (device: string | null | undefined): Promise<number | undefined> => (await handlePushRequest(new Request("http://localhost/api/push/test", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ endpoint: fake.subscription.endpoint }),
+    }), "/api/push/test", push, device))?.status;
+
+    for (const other of ["laptop", null, undefined]) expect(await testAs(other)).toBe(404);
+    expect(fake.received).toHaveLength(0);
+    expect(await testAs("phone")).toBe(204);
+    expect(fake.received).toHaveLength(1);
   });
 
   // regression (fails on main): the browser can keep handing over the endpoint its push service retired (#1038)
@@ -1642,7 +1688,8 @@ describe("push resync after lost status events", () => {
 });
 
 describe("another conversation in the pane", () => {
-  const next = (status: AgentStatus) => ({ ...pane("w1:p1", status, "the new one"), cwd: "/work/shop" });
+  // the snapshot of herdr-core gives the terminal's title as the pane's too
+  const next = (status: AgentStatus) => ({ ...pane("w1:p1", status, "the new one"), title: "the new one", cwd: "/work/shop" });
 
   it.each([["waiting", 50], ["under way", 0]] as const)("names a finish that is %s by its place and window", async (_name, short) => {
     const asked = Promise.withResolvers<void>();
@@ -1846,18 +1893,42 @@ describe("answer buttons on a question's alert (#2916)", () => {
     return { prompt_id, actions };
   };
 
+  it("tells no secret on a locked phone, and lets nobody allow what it left out", async () => {
+    const key = ["ghp", "_", "0123456789abcdefghijABCDEFGHIJ456789"].join("");
+    const conceals = (text: string): string => text.replaceAll(key, "•••");
+    expect(await alertFor(prompt({ body: `git clone https://me:${key}@github.com/ovis-sh/ovis` }), { conceals })).toEqual({ prompt_id: undefined, actions: undefined });
+    expect(fake.received[0]!.payload.body).toContain("git clone https://me:•••@github.com/ovis-sh/ovis");
+    // nor where its title or a button lost something, though what is asked is told whole
+    const push = subscribed({ conceals, lookupPrompt: async () => onScreen(prompt()) }), titled = `Deploy with ${"x".repeat(170)} ${key} ${"y".repeat(100)}`;
+    push.seed([{ ...pane("w1:p2", "working", "omp"), terminal_title: titled, terminal_title_stripped: titled }]);
+    await push.onStatus("w1:p2", "blocked");
+    const { title, actions, prompt_id } = fake.received.at(-1)!.payload;
+    // cut after that: half a key would stand there else
+    expect([title, actions, prompt_id]).toEqual([`Deploy with ${"x".repeat(170)} ••• ${"y".repeat(12)}…`, undefined, undefined]);
+    // so is the name of its tab, which herdr lets be of any length
+    push.seed([{ ...pane("w1:p3", "working", "omp"), terminal_title: "Deploy", terminal_title_stripped: "Deploy" }], "local", undefined, undefined, { tabs: [{ tab_id: "t1", workspace_id: "w1", label: `${"t".repeat(60)} ${key}`, number: 7 }] });
+    await push.onStatus("w1:p3", "blocked");
+    expect(fake.received.at(-1)!.payload.title).toBe(`Deploy · ${"t".repeat(60)} •••`);
+    expect(await alertFor(prompt({ kind: "question", options: [{ label: key.slice(0, 20), description: null }, { label: "No", description: null }] }), { conceals: (text) => text.replaceAll(key.slice(0, 20), "•••") })).toEqual({ prompt_id: undefined, actions: undefined });
+  });
+
   it("carries the prompt's identity and its two short options", async () => {
     expect(await alertFor(prompt())).toEqual({ prompt_id: "prompt-1", actions: [{ option_index: 0, label: "Allow once" }, { option_index: 1, label: "Deny" }] });
     expect(await alertFor(prompt({ kind: "question", options: [{ label: "Yes", description: null }, { label: "No", description: null }] })))
       .toEqual({ prompt_id: "prompt-1", actions: [{ option_index: 0, label: "Yes" }, { option_index: 1, label: "No" }] });
   });
 
-  it("says what the buttons answer: the prompt's title, question and the first lines it shows", async () => {
+  it("offers no button where there are more than two options", async () => {
+    const three = ["Yes", "Yes, and don't ask again for this command", "No"].map((label) => ({ label, description: null }));
+    expect(await alertFor(prompt({ options: three }))).toEqual({ prompt_id: undefined, actions: undefined });
+  });
+
+  it("says what the buttons answer: all that the prompt shows, then its title and question", async () => {
     fake.received.length = 0;
     const push = subscribed({ lookupPrompt: async () => onScreen(prompt({ title: "Bash command", question: "Do you want to proceed?", body: "rm -rf build\nDelete the build directory" })) });
     push.seed([pane("w1:p1", "working", "claude")]);
     await push.onStatus("w1:p1", "blocked");
-    expect(fake.received[0]!.payload.body).toBe("Bash command\nDo you want to proceed?\nrm -rf build\nDelete the build directory");
+    expect(fake.received[0]!.payload.body).toBe("rm -rf build\nDelete the build directory\nBash command\nDo you want to proceed?");
   });
 
   it("keeps every line of what is approved, a repeated one too", async () => {
@@ -1865,7 +1936,7 @@ describe("answer buttons on a question's alert (#2916)", () => {
     const push = subscribed({ lookupPrompt: async () => onScreen(prompt({ title: "Bash command", question: "Do you want to proceed?", body: "cd ..\ncd ..\nrm -rf project" })) });
     push.seed([pane("w1:p1", "working", "claude")]);
     await push.onStatus("w1:p1", "blocked");
-    expect(fake.received[0]!.payload.body).toBe("Bash command\nDo you want to proceed?\ncd ..\ncd ..\nrm -rf project");
+    expect(fake.received[0]!.payload.body).toBe("cd ..\ncd ..\nrm -rf project\nBash command\nDo you want to proceed?");
   });
 
   it("drops an alert whose pane moved on while its prompt was read, so it never replaces the newer one", async () => {
@@ -2007,6 +2078,7 @@ describe("answer buttons on a question's alert (#2916)", () => {
       prompt({ multi_select: true }),
       prompt({ custom_option_index: 1 }),
       prompt({ kind: "plan" }),
+      prompt({ body: "echo one \u202e eno" }),
       // what it allows does not fit the alert whole: the part cut off could be the one that matters
       prompt({ body: `npm run build && ${"x".repeat(300)}; rm -rf production` }),
       prompt({ body: "one\ntwo\nthree\nfour\nrm -rf production" }),

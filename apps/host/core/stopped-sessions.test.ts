@@ -78,6 +78,22 @@ describe("agents a runtime restart stopped", () => {
     ] });
   });
 
+  it("tells the new client's list the same without a look, once its runtime had time to resume, and no pane that was answered", async () => {
+    const { ports, state } = runtime(), service = new StoppedSessions(ports), offered = () => service.offers().sessions.map(({ pane_id }) => pane_id);
+    state.panes = [pane("p1", "claude"), pane("p2", "cline")];
+    await service.sweep();
+    Object.assign(state, { lifetime: "life-2", panes: [pane("p1", null), pane("p2", null)] });
+    await service.sweep();
+    expect(offered()).toEqual([]);
+    state.now += STOPPED_SETTLE_MS;
+    expect(offered()).toEqual(["p1", "p2"]);
+    expect(service.offers()).toEqual(await service.list());
+    await service.restore("life-2", ["p1"]);
+    expect(offered()).toEqual(["p2"]);
+    await service.dismiss("life-2", ["p2"]);
+    expect(offered()).toEqual([]);
+  });
+
   it("starts every agent fresh in its own pane, a Claude too: never on a conversation it may have left", async () => {
     const { state, service } = await restarted();
     expect(await service().restore("life-2", ["p1", "p2"])).toEqual({ results: [{ pane_id: "p1", outcome: "started" }, { pane_id: "p2", outcome: "started" }] });
@@ -171,6 +187,18 @@ describe("agents a runtime restart stopped", () => {
     expect((await restoring).results[0]?.outcome).toBe("refused");
     expect((await service.restore("life-2", ["p2"])).results[0]?.outcome).toBe("refused");
     expect(run.state.launches).toEqual([]);
+  });
+
+  it("starts and sets aside nothing for who has no access any more by then, and offers it still", async () => {
+    const run = await restarted(), service = run.service(), access = new AbortController(), reached = Promise.withResolvers<void>(), held = Promise.withResolvers<PaneNow | null>();
+    run.ports.pane = async () => { reached.resolve(); return held.promise; };
+    const restoring = service.restore("life-2", ["p1"], access.signal), dismissing = service.dismiss("life-2", ["p1"], access.signal);
+    await reached.promise;
+    access.abort();
+    held.resolve({ agent: null, cwd: "/work/p1", shellInFront: true });
+    for (const { results } of await Promise.all([restoring, dismissing])) expect(results).toMatchObject([{ pane_id: "p1", outcome: "refused", error: { code: "access_ended" } }]);
+    expect(run.state.launches).toEqual([]);
+    expect((await service.list()).sessions.map(({ pane_id }) => pane_id)).toContain("p1");
   });
 
   it("starts an agent once when two restores of it arrive together", async () => {

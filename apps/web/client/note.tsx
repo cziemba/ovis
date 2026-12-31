@@ -3,13 +3,14 @@ import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, use
 import { flushSync } from "react-dom";
 import { plain } from "../../../packages/wire/plain.ts";
 import { OWN_CHROME } from "../../../packages/wire/v1-first.ts";
-import { askedIn, FRESH_MS, saidOf, useRead, wordsOf } from "./card.tsx";
+import { aboutOf, askedIn, FRESH_MS, saidOf, useRead, wordsOf } from "./card.tsx";
 import { Drawing } from "./chat/drawing.tsx";
 import { Held } from "./held.tsx";
 import { BROWSER } from "./box/open.ts";
 import { type Item, type News, waits } from "./news.ts";
 import { saidOf as saidOfEnd } from "./ends.ts";
 import { answerTo, isOpen, isTrouble, type Outbox, type Sent } from "./outbox.ts";
+import { named } from "./own-named.ts";
 import { Mark, TOOL } from "./parts.tsx";
 import type { PcView } from "./pc.ts";
 import { linkTo, showsPages, workspacesOf } from "./pcs.ts";
@@ -76,7 +77,7 @@ function One({ item, sent, news, outbox, place, pc, many, others }: {
   // of a terminal that ended nothing is left to open
   const href = page ?? (pane && `${HOME}${address}/pane/${encodeURIComponent(pane.id)}`);
   const where = pc && [pane && workspacesOf(pc).find(({ panes }) => panes.includes(pane.id))?.name, many && item.pane && pc.name].filter(Boolean).join(" · ");
-  const [Sign, tone, what] = item.ends ? [SquareTerminal, "text-dim", saidOfEnd(item)] as const : asks ? [CircleHelp, "text-blocked", t.needsYou] as const : pane!.failed ? [TriangleAlert, "text-blocked", t.stopped] as const : [Check, "text-done", t.done] as const;
+  const [Sign, tone, what] = item.ends ? [SquareTerminal, "text-dim", saidOfEnd(item)] as const : asks ? [CircleHelp, "text-blocked", t.needsYou] as const : pane!.failed ? [TriangleAlert, "text-blocked", t.stopped] as const : [Check, "text-done", t.groups.done] as const;
   const Head = href === undefined ? "div" : "a";
   const button = "flex min-h-8.5 flex-1 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold aria-disabled:opacity-50 touch:min-h-11";
   const answer = (id: string, label: string, look: string): ReactNode =>
@@ -102,8 +103,8 @@ function One({ item, sent, news, outbox, place, pc, many, others }: {
         <div className={`mt-1 max-h-44 overflow-hidden ${whole ? "" : "[mask-image:linear-gradient(#000_70%,transparent)]"}`}><div ref={words} className="flex flex-col gap-2 px-1 pb-1">
           <p className="text-sm whitespace-pre-wrap">{!question ? `“${pane!.handed!.reason}”` : (question.prose ? question.text.replace(/`([^`]*)`|\*\*/g, "$1") : wordsOf(question)) || (pc?.watch || question.screen ? t.unreadable : t.answerInTerminal)}</p>
           {!question && !page && !pc?.watch && <p className="text-xs text-dim">{t.atComputer}</p>}
-          {question?.about && <pre className="rounded-md bg-raised px-2.5 py-2 text-xs/normal break-words whitespace-pre-wrap text-strong"><Drawing text={question.about} /></pre>}
-          {question?.tool === OWN_CHROME && question.topic && <p className="text-xs text-dim">{t.ownChrome(question.topic, question.anew)}</p>}
+          {question?.about && <pre className="rounded-md bg-raised px-2.5 py-2 text-xs/normal break-words whitespace-pre-wrap text-strong"><Drawing text={aboutOf(question)!} /></pre>}
+          {question?.tool === OWN_CHROME && question.topic && <p className="text-xs text-dim">{named(question.browser, (keep) => t.ownChrome(keep(question.topic!), question.anew))}</p>}
         </div></div>
         <div className="mt-2 flex gap-2">
           {answers && answer(answers.yes, t.yes, "bg-primary text-on-primary")}

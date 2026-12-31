@@ -131,18 +131,18 @@ export function paragraphs(lines: readonly string[]): string[][] {
   return parts.filter((part) => part.length > 0);
 }
 
-/** An answer of a list: its words behind the number, the lines under them, and the column all of them begin in. */
-export interface Row { label: string; more: string[]; indent: number }
+/** An answer of a list: its words behind the number, the lines under them, the column all of them begin in, and the line of the block that it stands `at`: the one with the pointer is the one that the keys are on. */
+export interface Row { label: string; more: string[]; indent: number; at: number }
 
 /** Rows under each other, `1.` first, their pointer blanked; a line under one is its own when it is indented as its words are. */
 export function numbered(block: readonly string[]): Row[] | null {
   const rows: Row[] = [];
   let indent = 0;
-  for (const line of block) {
+  for (const [at, line] of block.entries()) {
     const [, before, number, words] = /^( *(\d+)\. +)(\S.*)$/.exec(line) ?? [];
     if (words && Number(number) === rows.length + 1 && (rows.length === 0 || before!.length === indent)) {
       indent = before!.length;
-      rows.push({ label: words, more: [], indent });
+      rows.push({ label: words, more: [], indent, at });
     } else if (rows.length > 0 && line.slice(0, indent).trim() === "") rows.at(-1)!.more.push(line.slice(indent));
     else return null;
   }
@@ -170,6 +170,17 @@ export const placed = (at: number, all: number): { place?: string } => all > 1 &
 
 /** A dialog that nobody can read: the person is told that there is one, and answers it key by key. */
 export const UNREADABLE: Asked = { text: "", about: null, options: [], many: false, write: false };
+
+/** Behind what stands under an answer, where that may go on: nobody can read here all that it allows. */
+export const MORE = " It may allow more than you see here. Answer it in the terminal.";
+/**
+ * Its answers with what stands under each now. One with words that its program shows at the pointer alone has an id of its own while they stand there: only who has seen them can give it,
+ * and nobody from a card that has not all of them.
+ */
+export const answersOf = ({ options, under = {}, ours = [] }: Asked): Asked["options"] => options.map((option) => {
+  const detail = under[option.id];
+  return detail === undefined ? option : { ...option, detail, ...!ours.some((own) => own === detail) && { id: `${option.id} ${Bun.hash(detail).toString(36)}` }, ...detail.endsWith(MORE) && { away: true } };
+});
 
 /** The look at all answers before several of them go. */
 export const SENDS = { text: "Submit these answers?", sends: true, many: false, write: false } as const;
@@ -204,8 +215,19 @@ export function cells(line: string): Cell[] {
   });
 }
 
-/** The colours under the last rule across the screen, where a program that takes messages between two of them says what its keys do. */
-export function colorsUnder(screen: Screen): ReadonlySet<string> {
+/** No list has less room than this for a name. */
+const CUT = 16;
+/**
+ * Whether a list means the command `name` where it shows this, or one that goes on from it and is not `isWhole`. A name without room is cut, at its end or in its
+ * midst, and by some without a sign: as no search by letters finds a shorter one than was asked for, a long beginning is that one too.
+ */
+export function isNamed(shown: string, name: string, isWhole: boolean): boolean {
+  const [head = "", tail] = shown.normalize("NFC").split("…");
+  return [name, name.toLowerCase()].map((one) => one.normalize("NFC")).some((one) => tail === undefined ? one === head || (!isWhole && head.startsWith(one)) || (head.length >= CUT && one.startsWith(head)) : (!isWhole && head.startsWith(one)) || (head !== "" && one.startsWith(head) && one.endsWith(tail)));
+}
+
+/** The colours under the last rule across the screen, where a program that takes messages between two of them says what its keys do. `part`: what of a line is the program's, where something may stand beside that. */
+export function colorsUnder(screen: Screen, part: (line: string) => readonly Cell[] = cells): ReadonlySet<string> {
   const lines = screen.split(/\r?\n/), end = lines.findLastIndex((line) => /^─{8,}/.test(Bun.stripANSI(line)));
-  return new Set(lines.slice(end + 1).flatMap(cells).flatMap(({ char, color }) => char.trim() && color ? [color] : []));
+  return new Set(lines.slice(end + 1).flatMap((line) => part(line)).flatMap(({ char, color }) => char.trim() && color ? [color] : []));
 }

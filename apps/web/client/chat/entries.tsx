@@ -4,7 +4,7 @@ import { asksToAllow } from "../../../../packages/wire/plain.ts";
 import type { Detail, Entry, Receipt } from "../../../../packages/wire/v1.ts";
 import { SIGNS } from "../box/files.ts";
 import { broken } from "../broken-words.ts";
-import { saidOf } from "../card.tsx";
+import { saidOf, wordsOf } from "../card.tsx";
 import { copyTold } from "../copy.ts";
 import { Held } from "../held.tsx";
 import { later } from "../later.ts";
@@ -12,7 +12,7 @@ import { type Attached, isTrouble, type Sent } from "../outbox.ts";
 import { Counts } from "../line-counts.tsx";
 import { useNow } from "../parts.tsx";
 import { chatSettings as settings } from "./settings.ts";
-import { spent, t } from "./words.ts";
+import { refusedFor, spent, t } from "./words.ts";
 import { attachedIn, NAMED, sentAs } from "./attached.ts";
 import { PICTURE } from "../image-name.ts";
 import { answerOf } from "./card.tsx";
@@ -25,7 +25,7 @@ import { Folded, NoteRow, Tries } from "./notes.tsx";
 import { Answer, keepLast, useOpened } from "./left-open.ts";
 import { sharedEnds } from "./paths.ts";
 import type { ChatReader } from "./reader.ts";
-import type { Row, UnreadRow } from "./rows.ts";
+import { mayCall, type Row, type UnreadRow } from "./rows.ts";
 import { upTo } from "./scroll.ts";
 import { toolsOf, type TurnRow } from "./turns.ts";
 
@@ -35,7 +35,7 @@ type Tool = Extract<Entry, { type: "tool" }>;
 /** What the agent does now, for the row that says so: since when it works, or that it waits for an answer. */
 export type Live = { status: "working" | "blocked" | "cut"; since: number | undefined; /** Why nobody can say how it goes on; or while it works, what it does that is no step of its own. */ says?: string | undefined } | null;
 
-const LINE = "flex min-h-8.5 w-full items-center gap-2 rounded-md px-1 text-left text-sm text-dim touch:min-h-11";
+const LINE = "flex min-h-6 w-full items-center gap-2 rounded-md px-1 text-left text-sm text-dim touch:min-h-11";
 
 /** One row of the chat. It is drawn again only when something in it changed, however long the chat is. */
 export const RowView = memo((given: RowProps) => <Held of={given.row} instead={(again) => <RowBroke {...given} again={again} />}><RowIn {...given} /></Held>, (a, b) => a.reader === b.reader && a.act === b.act && a.live?.status === b.live?.status && a.live?.since === b.live?.since && a.live?.says === b.live?.says && a.agent === b.agent && a.within === b.within && a.onFold === b.onFold && same(a.row, b.row));
@@ -105,6 +105,10 @@ function Foot(what: { text: string; at: number | null; own?: boolean }) {
   return <div className={`foot flex flex-none items-center text-xs text-dim ${what.own ? "min-h-5 gap-1" : "mt-2 min-h-6 gap-2 touch:gap-0"}`}>{part && <part.Foot {...what} />}</div>;
 }
 
+/** Where the PC tells the commands and skills of the pane's agent, which stand out in what somebody said; null where nobody asks. */
+export const NamesAt = createContext<string | null>(null);
+const useCalled = later(() => import("./called.ts"));
+
 /** So long a message of one's own is shown by its beginning. */
 const LONG_LINES = 12, LONG_SIGNS = 900;
 /** A person's words, read as an agent's are. */
@@ -122,6 +126,8 @@ function Said({ text }: { text: string }) {
     sizes.observe(box);
     return () => sizes.disconnect();
   }, [long, open, text]);
+  const names = useContext(NamesAt), calls = names !== null && mayCall(text), called = useCalled(calls);
+  useLayoutEffect(() => calls ? called?.mark(words.current!, names) : undefined, [called, calls, names, text]);
   const fold = (): void => { setOpen(!open); if (open) upTo(words.current!); };
   return <>
     <div ref={words} className={`says ${long && !open ? `-ml-4 max-h-[calc(12*1.65*var(--chat-size))] overflow-hidden pl-4 ${cut ? "[-webkit-mask-image:linear-gradient(#000_calc(100%-1.65*var(--chat-size)),transparent)] [mask-image:linear-gradient(#000_calc(100%-1.65*var(--chat-size)),transparent)]" : ""}` : ""}`}><Own.Provider value><Markdown text={text} /></Own.Provider></div>
@@ -324,7 +330,7 @@ function ToolRow({ tool, isNamed, shared, working, reader }: { tool: Tool; isNam
 
 /** What can be done with something sent from here. */
 /** `again`: null where this device may only watch. */
-export interface Acts { forget(sent: Sent): void; /** The record has it as this entry, or never had it. */ recorded(sent: Sent, entry?: string): void; again: ((sent: Sent) => void) | null; edit(sent: Sent): void; /** Has the agent read now what waits, and is over once the chat shows what came of it; null where this device may only watch. */ now: (() => Promise<Receipt | null>) | null; /** The way there. */ terminal: ReactNode }
+export interface Acts { forget(sent: Sent): void; /** The record has it as this entry, or never had it. */ recorded(sent: Sent, entry?: string): void; /** It is over as far as the terminal tells. */ showed(sent: Sent): void; again: ((sent: Sent) => void) | null; edit(sent: Sent): void; /** Has the agent read now what waits, and is over once the chat shows what came of it; null where this device may only watch. */ now: (() => Promise<Receipt | null>) | null; /** The way there. */ terminal: ReactNode }
 
 /** Where it was only asked whether it may, or whether to go on, the last that was said about it tells more. */
 function AnswerRow({ sent, act }: { sent: Sent; act: Acts }) {
@@ -333,7 +339,7 @@ function AnswerRow({ sent, act }: { sent: Sent; act: Acts }) {
   // the last line of what is to be written into a file says nothing: its name stands before that, or in the question
   const said = about?.trim().split("\n") ?? [], tells = /^(?:[~/]|[A-Z]:\\)/.test(said[0] ?? "") ? said[0] : said.some((line) => /^ *\d+ /.test(line)) ? null : said.at(-1);
   // a yes to something that is over allows nothing any more, and must not be taken for one to something else
-  const bad = isTrouble(sent), Sign = bad ? X : Check, answer = answerOf(sent.what), isSkipped = sent.what.options.length === 0 && !sent.what.text, late = bad && !isSkipped && !screen && (prose || sent.what.text), asks = sends ? "" : prose ? text.split("\n")[0]! : plan ? about!.trim().split("\n")[0]!.replace(/^#+ /, "") : command ?? (tells && (text.includes("?") || asksToAllow(sent.what.question)) ? tells : text);
+  const bad = isTrouble(sent), Sign = bad ? X : Check, answer = answerOf(sent.what), isSkipped = sent.what.options.length === 0 && !sent.what.text, late = bad && !isSkipped && !screen && (prose || sent.what.text), asks = sends ? "" : prose ? text.split("\n")[0]! : plan ? about!.trim().split("\n")[0]!.replace(/^#+ /, "") : command ?? (tells && (text.includes("?") || asksToAllow(sent.what.question)) ? tells : wordsOf(sent.what.question));
   return (
     <div className="answered px-1 text-sm text-dim">
       <p className="flex min-h-8.5 items-center gap-2"><Sign size={13} className={`flex-none ${bad ? "text-blocked" : "text-done"}`} /><span className="line-clamp-2">{answer || (isSkipped && t.skipped)}{(answer || isSkipped) && asks && " · "}{prose || plan ? <Words text={asks} /> : asks}</span></p>
@@ -357,7 +363,7 @@ interface News { sent: Sent; /** It takes a while. */ slow: boolean; behind: tru
 function newsOf({ sent, slow, behind, held, silent, n }: News): string | null {
   if (silent) return t.answersThere;
   if (held) return slow ? t.waitsForOne : null;
-  if (sent.state === "refused") return t.why[sent.why ?? "failed"];
+  if (sent.state === "refused") return refusedFor(sent);
   if (sent.opened) return t.opensThere;
   if (sent.state !== "sending" && sent.state !== "delivered") return saidOf(sent);
   if (sent.state === "sending") return !slow ? null : behind ? t.waitsForOne : t.sending;
@@ -368,7 +374,7 @@ function Went({ act, ...news }: News & { act: Acts }) {
   const { sent, slow, held, silent } = news, missing = sent.state === "missing", expired = sent.state === "expired", sending = slow && sent.state === "sending", far = sending ? sent.far : undefined, said = newsOf(news);
   // once it is their turn words alone may be with the PC, and those with files are not before all of these are
   const stays = sending && !sent.went && (!sent.turn || (sent.what.kind === "message" && sent.what.files.length > 0));
-  return <p className={`text-right text-xs not-empty:mt-1 ${isTrouble(sent) ? "text-blocked" : "text-dim"}`} role="status">{said}{far !== undefined && <span aria-hidden="true"> {far} %</span>}{sent.draft?.trim() && <q className="block max-h-24 overflow-y-auto break-words text-text">{sent.draft}</q>}
+  return <p className={`text-right text-xs not-empty:mt-1 ${isTrouble(sent) ? "text-blocked" : "text-dim"} ${!stays && !silent && !sent.opened && (sent.state === "sending" || sent.state === "delivered") ? "passing" : ""}`} role="status">{said}{far !== undefined && <span aria-hidden="true"> {far} %</span>}{sent.draft?.trim() && <q className="block max-h-24 overflow-y-auto break-words text-text">{sent.draft}</q>}
     {(sent.state === "refused" || (expired && !sent.unsure)) && act.again && <>{sent.waits !== "before" && <button type="button" className={DO} onClick={() => act.again!(sent)}>{sent.draft === undefined ? (expired ? t.send : t.tryAgain) : t.clearAndSend}</button>}<button type="button" className={DO} onClick={() => act.edit(sent)}>{t.edit}</button></>}
     {(missing || (expired && sent.unsure)) && act.again && <button type="button" className={DO} onClick={() => act.edit(sent)}>{t.edit}</button>}
     {(sent.opened || silent || missing || (expired && sent.unsure) || (sent.state === "refused" && (sent.why === "draft" || sent.why === "no_input"))) && <span className="[&>a]:inline-flex [&>a]:min-h-8.5 [&>a]:items-center [&>a]:px-2 [&>a]:font-medium touch:[&>a]:min-h-11">{act.terminal}</span>}

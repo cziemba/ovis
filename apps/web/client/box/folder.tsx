@@ -87,10 +87,10 @@ export function FolderBox({ pc, pane, path, ends, folder, takes, reads, again }:
   return <Frame icon={FolderOpen} name={nameOf(folder.path)} {...ends} tools={<More label={t.more} head={folder.path} trigger={<Ellipsis size={18} />} choices={[
     ...takes ? [{ icon: FilePlus, label: t.newFile, act: () => name("file") }, { icon: FolderPlus, label: t.newFolder, act: () => name("folder") }] : [],
     { icon: FileText, label: t.documentsOnly, on: documents, act: () => face(documents ? "files" : "documents") },
-    { icon: hidden ? EyeOff : Eye, label: hidden ? t.hideHidden : t.showHidden, act: () => show(!hidden) },
+    { id: "hidden", icon: hidden ? EyeOff : Eye, label: hidden ? t.hideHidden : t.showHidden, act: () => show(!hidden) },
     { icon: Link, label: t.copyPath, act: () => void copyTold(folder.path, "path") },
     { icon: RefreshCw, label: t.readAgain, act: again },
-    ...ends.reopen ? [{ icon: Undo2, label: t.reopenBox, act: ends.reopen }] : [],
+    ...ends.reopen ? [{ icon: Undo2, label: t.reopenBox, act: ends.reopen }] : [], ...ends.more ?? [],
   ]} />}>
     <div className="flex flex-none px-safe-2 pt-2"><Faces pc={pc} pane={pane} on={documents ? "documents" : "files"} turn={face} /></div>
     <div className="flex-none px-safe-2 pt-2"><label className="flex h-8 items-center gap-2 rounded-md border border-hair-strong bg-input px-2 text-dim focus-within:border-accent touch:h-11"><Search size={16} className="flex-none" />

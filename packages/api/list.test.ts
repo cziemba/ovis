@@ -8,7 +8,7 @@ import { createNext, type Host } from "./index.ts";
 import { List } from "./list.ts";
 import { Pulls } from "./pulls.ts";
 import { Rests } from "./rests.ts";
-import { type Found, Homes, type Reading, type Runtime, type State } from "./runtime.ts";
+import { type Form, type Found, Homes, type Reading, type Runtime, type State } from "./runtime.ts";
 
 const reading: Reading = {
   version: "1", workspaces: [{ kind: "workspace", id: "w", name: "shop", panes: ["p"], tabs: ["t"] }], tabs: [{ kind: "tab", id: "t", name: null, shape: { pane: "p" }, alone: null }],
@@ -101,6 +101,17 @@ it("asks for no pull requests where somebody turned them off", async () => {
   wanted = true;
   await list.refresh();
   expect(asked).toHaveBeenCalledTimes(1);
+});
+
+it("calls a worktree as the conversation in it while that is wanted, and as before once it is not", async () => {
+  const name = "worktree-clear-valley-41ab", now = { reading: { ...reading, workspaces: [{ ...reading.workspaces[0]!, name, folder: `/trees/${name}`, repo: { id: "r", linked: true } }] } };
+  let wanted = true;
+  // a runtime of another machine: what it says of a repository is not looked up on this disk
+  const list = new List({ ...fake(now), elsewhere: "vps" }, "desk", 1_000, undefined, undefined, undefined, null, undefined, undefined, undefined, undefined, () => wanted);
+  const names = async () => { await list.refresh(); return (list.all() as Event & { type: "all" }).entities.flatMap((entity) => entity.kind === "workspace" ? [entity.name] : []); };
+  expect(await names()).toEqual(["Fix"]);
+  wanted = false;
+  expect(await names()).toEqual([name]);
 });
 
 it("tells all that is there once a runtime answers that did not when Ovis was started, and never waits for it with what the host says", async () => {
@@ -236,6 +247,18 @@ it("asks nobody anything for an agent that the runtime calls blocked and whose l
   expect(await told({ status: "done" })).toEqual(["blocked", 0]);
 });
 
+it("tells an agent that somebody stopped while it asked as one that waits for nobody, until it goes on", async () => {
+  const screen = await Bun.file(join(import.meta.dir, "../agents/pi/recordings/1.4.0-permission.txt")).text(), panes = [{ ...reading.panes[0]!, agent: { id: "pi", name: "Pi" }, status: "blocked" as const }];
+  let front = { pid: 7, argv: ["pi"] };
+  const list = new List({ ...fake({ reading: { ...reading, panes } }), state: async () => ({ agent: "pi", status: "blocked", mark: "1", since: 5 }), running: async () => ({ folder: "/", session: null, processes: [front] }), history: async () => "", screen: async () => screen }, "desk");
+  const told = async (pid: number, ...argv: string[]): Promise<unknown> => {
+    front = { pid, argv };
+    await list.refresh();
+    return [list.pane("p")?.status, (list.all() as Extract<Event, { type: "all" }>).entities.filter(({ kind }) => kind === "question").length];
+  };
+  expect([await told(7, "pi"), await told(5, "-zsh"), await told(9, "vim", "a.md"), await told(5, "-zsh"), await told(7, "pi")]).toEqual([["blocked", 1], ["unknown", 0], ["unknown", 0], ["unknown", 0], ["blocked", 1]]);
+});
+
 it("shows a dialog that a message opened, however long the agent worked before, also when nobody listened meanwhile", async () => {
   let screen = "", looks = 0;
   const now = { reading };
@@ -300,6 +323,23 @@ it("shows a dialog in which an agent waits that the runtime calls at rest, also 
   up = true;
   expect(await asks(early)).toBe(true);
   over();
+});
+
+it("shows what an extension of an agent asks in a form of its own, whatever the runtime calls that agent from then on, until it has its answer", async () => {
+  const none = (): never => { throw new Error("The list only reads"); };
+  for (const called of ["working", "blocked", "idle", "done", "unknown"] as const) {
+    let form: Form | null = null, status: Pane["status"] = "working";
+    const list = new List({
+      ...fake({ reading }), read: async () => ({ ...reading, panes: [{ ...reading.panes[0]!, agent: { id: "pi", name: "Pi" }, status }] }), form: async () => form,
+      state: async () => ({ agent: "pi", status, mark: status, since: null }), screen: async () => "", running: async () => ({ folder: "/", session: null, processes: [] }), history: async () => "",
+    }, "desk", 1_000, undefined, undefined, { of: async (panes: Pane[]) => panes } as unknown as Rests);
+    const told = async (): Promise<unknown> => { await list.refresh(); return [list.pane("p")?.status, ...(list.all() as Extract<Event, { type: "all" }>).entities.flatMap((entity) => entity.kind === "question" ? [entity.text, entity.asked] : [])]; };
+    expect(await told()).toEqual(["working"]);
+    [form, status] = [{ asked: { text: "Which part first?", about: null, many: false, write: true, options: [] }, mark: "1", since: 5, answer: none }, called];
+    expect([called, await told(), await told()]).toEqual([called, ["blocked", "Which part first?", 5], ["blocked", "Which part first?", 5]]);
+    [form, status] = [null, "working"];
+    expect(await told()).toEqual(["working"]);
+  }
 });
 
 it("ends the stream with the right to read it", async () => {

@@ -16,6 +16,26 @@ const DRAWN_MS = 30_000, drawn = (last: Locator): Promise<void> => last.waitFor(
 const watched = "{ let there = 0; window.turns = []; new MutationObserver(() => { const now = document.querySelectorAll('article > .some > *').length; if (now > there) window.turns.push(now - there); there = now; }).observe(document, { childList: true, subtree: true }); }";
 const top = (page: Page, name: string): Promise<number> => page.locator("article").getByRole("heading", { name, exact: true }).evaluate((heading) => { const one = heading as unknown as Element; return one.getBoundingClientRect().top - one.closest("article")!.parentElement!.getBoundingClientRect().top; });
 
+/** Two pictures in tabs beside a pane, of which the first is opened, and what is done with these. */
+const pictures = async ({ page, pc, open }: Way): Promise<{ box: Locator; tab: (name: string) => Promise<void>; goes: (name: string) => Promise<void> }> => {
+  for (const name of ["a", "b"]) pc.files.set(`${SHOP}/${name}.svg`, '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="teal"/></svg>');
+  const box = page.locator("[data-box]:not([hidden])");
+  await open("/pane/pay/file/a.svg");
+  await see(box.getByRole("img", { name: "a.svg" }));
+  return {
+    box, tab: (name) => box.getByRole("navigation", { name: "Open files" }).getByRole("button", { name, exact: true }).click(),
+    goes: (name) => page.evaluate((to) => { history.pushState(null, "", to); dispatchEvent(new PopStateEvent("popstate")); }, `/pane/pay/file/${name}`),
+  };
+};
+/**
+ * Two fingers that go `far` to the side on a trackpad, and wait for no answer. A busy page may take some of their turns for a swipe of its own, which leads on as well:
+ * so they go to an end. And over less than half of what they are on it may have seen too little of them once they have left. It gets the first turn by itself, and
+ * may get all others as one, of which 700 count.
+ */
+const swipe = async (page: Page, far: number): Promise<void> => { await Promise.all([.3, .25, .2, .15, .07, .03].map((part) => page.mouse.wheel(far * part, 0))); };
+/** What they moved stands again. */
+const rests = (page: Page): Promise<void> => until(async () => await page.locator("[data-way], [data-moves], [data-card][style*=translate]").count() === 0);
+
 const contents = async ({ page, pc, open }: Way): Promise<void> => {
   pc.files.set(`${SHOP}/plan.md`, `<p align="center">A plan</p>\n\n# <img src="logo.svg" alt=""> The \`plan\` & more <name>\n\n## Use <time> or <b>not</b>\n\n> ## Not one of them\n\n${parts(100)}<details><summary>Folded</summary>\n\n### Part 7\n\nThe end.\n\n</details>\n\nBehind it.\n`);
   pc.files.set(`${SHOP}/note.md`, "# Alone\n\nWords.");
@@ -193,6 +213,71 @@ export const FILE_WAYS: Ways = {
     await until(() => path() === `/file/${SHOP}/docs/a.md`);
     await page.getByRole("link", { name: "the next one" }).click();
     await until(() => path().startsWith(`/file/${SHOP}/docs/b.md`));
+  } },
+  "the header folder link toggles the visible folder and brings it back from behind a file": { ...PC, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.files.set(`${SHOP}/guide.md`, "# Guide");
+    await open("/pane/pay/chat");
+    const files = page.getByRole("link", { name: "Files", exact: true }), box = page.locator("[data-box]:not([hidden])");
+    const guide = box.getByRole("link", { name: "guide.md" }), heading = box.getByRole("heading", { name: "Guide", exact: true });
+    await files.click();
+    await see(guide);
+    await files.click();
+    await gone(box);
+    await files.click();
+    await guide.click();
+    await see(heading);
+    await files.click();
+    await see(guide);
+    await files.click();
+    await see(heading);
+  } },
+  "whoever closes with the keys what they opened beside a chat goes on where they opened it, at a link or at the button of a menu, and at the tab in its place where that is gone": { ...PC, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.files.set(`${SHOP}/README.md`, "# Read me");
+    pc.files.set(`${SHOP}/plan.md`, "# A plan");
+    pc.chats.set("pay", talk({ type: "user", text: "Where?" }, { type: "text", text: "In [README.md](README.md), and in [plan.md](plan.md)." }));
+    await open("/pane/pay/chat");
+    const has = (on: Locator): Promise<void> => until(() => on.evaluate((one) => one === document.activeElement)), files = page.getByRole("navigation", { name: "Open files" });
+    const link = (name: string): Locator => page.getByRole("log").getByRole("link", { name }), title = (name: string): Locator => files.getByRole("button", { name, exact: true }), closes = async (): Promise<void> => { await files.getByRole("button", { name: "Close", exact: true }).press("Enter"); };
+    await link("README.md").press("Enter");
+    await see(title("README.md"));
+    await closes();
+    await gone(files);
+    await has(link("README.md"));
+    const more = page.getByRole("main").getByRole("button", { name: "More", exact: true }).first();
+    await more.press("Enter");
+    await page.getByRole("menuitem", { name: /^Changed files/ }).press("Enter");
+    await see(files.getByRole("button", { name: /^Changed files/ }));
+    await closes();
+    await gone(files);
+    await has(more);
+    // the words that had the link are gone by then
+    await link("README.md").press("Enter");
+    await see(title("README.md"));
+    await link("plan.md").press("Enter");
+    await see(title("plan.md"));
+    pc.another("pay", talk({ type: "user", text: "Something else" }));
+    await gone(link("plan.md"));
+    await closes();
+    await gone(title("plan.md"));
+    await has(title("README.md"));
+  } },
+  "whoever has come to the button that closes a file goes on there as the file comes, which another part draws (#8956)": { ...PC, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.files.set(`${SHOP}/README.md`, "# Read me");
+    pc.chats.set("pay", talk({ type: "user", text: "Where?" }, { type: "text", text: "In [README.md](README.md)." }));
+    const comes = await held(page, /\/v1\/files\?/), link = page.getByRole("log").getByRole("link", { name: "README.md" }), closes = page.getByRole("navigation", { name: "Open files" }).getByRole("button", { name: "Close", exact: true });
+    const has = (on: Locator): Promise<boolean> => on.evaluate((one) => one === document.activeElement);
+    await open("/pane/pay/chat");
+    await link.press("Enter");
+    await closes.focus();
+    await comes();
+    await see(page.locator("[data-box]").getByRole("heading", { name: "Read me" }));
+    ok(await has(closes), "the button has lost the keyboard");
+    await page.keyboard.press("Enter");
+    await gone(closes);
+    await until(() => has(link));
   } },
   "a folder that is asked for before what draws it is here has its room at once, and on the whole page nobody waits for that": { ...PC, async walk({ page, pc, open }) {
     pc.gone("question:q1");
@@ -447,14 +532,15 @@ export const FILE_WAYS: Ways = {
     equal(await box.getByRole("combobox", { name: "Compare with branch" }).count(), 0);
   } },
 
-  "the list of files has a sign for each kind, and tells which stand open and which one is in sight": { size: { width: 1280, height: 800 }, async walk({ page, pc, open }) {
+  "the list of files has a sign for each kind, and tells which stand open and which one is in sight": { size: { width: 1900, height: 800 }, async walk({ page, pc, open }) {
     for (const name of ["one.md", "two.md"]) pc.files.set(`${SHOP}/docs/${name}`, `# ${name}`);
     pc.files.set(`${SHOP}/logo.svg`, "<svg/>"); pc.files.set(`${SHOP}/.env.local`, "A=1");
     await open(`/pane/pay/file/${encodeURIComponent(`${SHOP}/docs/one.md`)}`);
     await see(page.locator("[data-box]").getByRole("heading", { name: "one.md" }));
     const at = (name: string) => page.locator("[data-box]:not([hidden]) li a", { hasText: name }).first();
     await open(`/pane/pay/file/${encodeURIComponent(SHOP)}`);
-    await page.getByRole("button", { name: "Keep it here" }).last().click();
+    await page.locator("[data-box]:not([hidden])").getByRole("button", { name: "More" }).click();
+    await page.getByText("Show on its own below", { exact: true }).click();
     await see(at("logo.svg"));
     // which one each has is told in kinds.test.ts
     equal(new Set(await Promise.all(["logo.svg", "package.json", "README.md"].map((name) => at(name).locator("svg").first().innerHTML()))).size, 3);
@@ -471,6 +557,39 @@ export const FILE_WAYS: Ways = {
     await open(`/pane/export/file/${encodeURIComponent(`${SHOP}/README.md`)}`);
     await until(async () => await page.getByRole("navigation", { name: "Open files" }).getByRole("button", { name: "README.md", exact: true }).count() === 2);
     for (const nth of [0, 1]) { await page.getByRole("navigation", { name: "Open files" }).getByRole("button", { name: "README.md", exact: true }).nth(nth).click(); await until(async () => await at("README.md").getAttribute("aria-current") === "true"); }
+  } },
+  "files stand in one row of tabs with their tools: those without room are in a list, one can stand on its own below, and all close at once": { ...PC, async walk({ page, pc, open }) {
+    const names = Array.from({ length: 8 }, (_, i) => `a-report-with-a-long-name-${i}.md`), box = page.locator("[data-box]:not([hidden])"), tabs = box.getByRole("navigation", { name: "Open files" }), more = (): Promise<void> => box.first().getByRole("button", { name: "More", exact: true }).click();
+    const inSight = (name: string): Promise<void> => see(box.getByRole("heading", { name: `Words of ${name}` }));
+    for (const name of names) pc.files.set(`${SHOP}/${name}`, `# Words of ${name}`);
+    for (const name of names) { await open(`/pane/pay/file/${name}`); await inSight(name); }
+    // its name stands there once, with one cross, and nothing of the row is out of the box
+    equal(await box.locator("header").count(), 1);
+    equal(await box.getByRole("button", { name: "Close", exact: true }).count(), 1);
+    equal(await box.getByRole("button", { name: "Keep it here" }).count(), 0);
+    ok(await box.locator("header").evaluate((head) => { const one = head as unknown as Element, { right } = one.getBoundingClientRect(); return [...one.querySelectorAll("button")].every((button) => button.getBoundingClientRect().right <= right + 1); }));
+    await tabs.getByRole("button", { name: /^\d more tabs$/ }).click();
+    await page.getByRole("menuitem", { name: names[0]! }).click();
+    await inSight(names[0]!);
+    // its size and its path are in the menu
+    await more();
+    await see(page.getByRole("menu").getByText(`${SHOP}/${names[0]}`));
+    await page.getByText("Show on its own below", { exact: true }).click();
+    await until(async () => await box.count() === 2);
+    const own = box.filter({ has: page.getByRole("button", { name: "Do not keep it here" }) }), other = box.filter({ hasNot: page.getByRole("button", { name: "Do not keep it here" }) });
+    await see(own.getByRole("heading", { name: `Words of ${names[0]}` }));
+    ok((await own.boundingBox())!.y > (await other.boundingBox())!.y);
+    // in the narrowest box the list is still to be pressed, and while somebody writes the menu is there too
+    await page.setViewportSize({ width: 800, height: 800 });
+    await other.getByRole("button", { name: /^\d more tabs$/ }).click();
+    await page.getByRole("menuitem", { name: names[3]! }).click();
+    await see(other.getByRole("heading", { name: `Words of ${names[3]}` }));
+    await other.getByRole("button", { name: "Edit" }).click();
+    await other.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByText("Close all", { exact: true }).click();
+    await until(async () => await page.locator("[data-box]").count() === 1);
+    await own.getByRole("button", { name: "Close", exact: true }).click();
+    await until(async () => await page.locator("[data-box]").count() === 0);
   } },
   "a text that is too long for its colours says so": { async walk({ page, pc, open }) {
     pc.files.set(`${SHOP}/long.ts`, "const a = 1;\n".repeat(6_000)); pc.files.set(`${SHOP}/short.ts`, "const a = 1;\n");
@@ -601,6 +720,205 @@ export const FILE_WAYS: Ways = {
     await page.getByRole("button", { name: "Read" }).tap();
     await see(page.locator("article").getByText("2026-12-28"));
   } },
+  "a picture in a file box is made larger and smaller with its buttons, the wheel and two presses, and fits again": { size: { width: 1280, height: 800 }, device: { platform: "Linux x86_64", touch: 0 }, async walk({ page, pc, open }) {
+    pc.files.set(`${SHOP}/chart.svg`, '<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1000"><rect width="2000" height="1000" fill="teal"/></svg>');
+    await open("/pane/pay/file/chart.svg");
+    const image = page.getByRole("img", { name: "chart.svg" }), press = (name: string): Promise<void> => page.getByRole("button", { name, exact: true }).click(), wide = async (): Promise<number> => (await image.boundingBox())!.width;
+    await see(image);
+    const fits = await wide(), { x, y, height } = (await image.boundingBox())!, room = page.viewportSize()!;
+    ok(x >= 0 && y >= 0 && x + fits <= room.width && y + height <= room.height, JSON.stringify([x, y, fits, height]));
+    await press("Zoom in");
+    await until(async () => Math.abs(await wide() / fits - 1.5) < .01);
+    await press("Zoom out");
+    await until(async () => Math.abs(await wide() / fits - 1) < .01);
+    // with Ctrl a browser would draw the whole page larger
+    await page.evaluate("addEventListener('wheel', (event) => { globalThis.stopped = event.defaultPrevented; })");
+    await page.mouse.move(x + fits / 2, y + height / 2);
+    await page.keyboard.down("Control"); await page.mouse.wheel(0, -100); await page.keyboard.up("Control");
+    await until(async () => await wide() > fits * 1.2);
+    equal(await page.evaluate("stopped"), true);
+    // larger than its place it is moved
+    const from = (await image.boundingBox())!;
+    await page.mouse.down(); await page.mouse.move(x + fits / 2 + 60, y + height / 2 + 40, { steps: 4 }); await page.mouse.up();
+    await until(async () => { const now = (await image.boundingBox())!; return Math.abs(now.x - from.x - 60) < 2 && Math.abs(now.y - from.y - 40) < 2; });
+    await press("Fit to screen");
+    await until(async () => Math.abs(await wide() - fits) < 1);
+    // it goes along with its place while all of it is seen
+    await page.setViewportSize({ width: room.width - 300, height: room.height });
+    await until(async () => { const now = (await image.boundingBox())!; return now.width < fits && now.x + now.width <= room.width - 300; });
+    await image.dblclick();
+    await until(async () => await wide() > fits);
+  } },
+  "a picture beside a pane is shown over the whole window as one of a chat is, and another tab stands there at once": { size: { width: 1700, height: 800 }, device: { platform: "Linux x86_64", touch: 0 }, async walk(given) {
+    const { page, pc } = given;
+    // the worker of the page may fetch the parts of the client ahead, past a route
+    pc.lacks = /\/enlarged-/;
+    const { box, tab, goes } = await pictures(given);
+    await Bun.sleep(400);
+    // whatever moves a card from here on is written down
+    await page.evaluate("{ globalThis.moved = 0; const animate = Element.prototype.animate; Element.prototype.animate = function (...given) { if (this.matches('[data-box], [data-pane]')) globalThis.moved++; return animate.apply(this, given); }; }");
+    await goes("b.svg");
+    await see(box.getByRole("img", { name: "b.svg" }));
+    await tab("a.svg");
+    await see(box.getByRole("img", { name: "a.svg" }));
+    // one that nobody has looked at since the page came is drawn only now
+    await Bun.sleep(300);
+    equal(await page.evaluate("moved"), 0);
+    // where the part did not come it says so, and is asked for again by a press
+    await box.getByRole("button", { name: "View larger" }).click();
+    const again = box.getByRole("alert").getByRole("button");
+    await see(again);
+    pc.lacks = null;
+    await again.click();
+    const large = page.getByRole("dialog", { name: "a.svg" });
+    await see(large.getByRole("img", { name: "a.svg" }));
+    deepEqual([(await large.boundingBox())!.width, await large.getByLabel("Download").count()], [1700, 1]);
+    // from one picture to those of the other tabs, whose tab is in sight once it is closed; a text among them is passed over
+    await page.keyboard.press("Escape");
+    await gone(large);
+    pc.files.set(`${SHOP}/c.md`, "# Words");
+    await goes("c.md");
+    await see(box.getByRole("heading", { name: "Words" }));
+    await tab("a.svg");
+    await box.getByRole("button", { name: "View larger" }).click();
+    await see(large.getByText("1 / 2"));
+    await until(() => large.evaluate((one) => (one as unknown as Element).contains(document.activeElement)));
+    await page.keyboard.press("ArrowRight");
+    const other = page.getByRole("dialog", { name: "b.svg" });
+    await see(other.getByText("2 / 2"));
+    await page.mouse.move(640, 400);
+    await swipe(page, -1_000);
+    await see(large.getByText("1 / 2"));
+    await rests(page);
+    await swipe(page, 1_000);
+    await see(other);
+    await rests(page);
+    await page.keyboard.press("Escape");
+    await see(box.getByRole("img", { name: "b.svg" }));
+  } },
+  "a swipe with two fingers leads from one file beside a pane to the next, which goes along with them, and the browser goes back a page by none": { size: { width: 1700, height: 800 }, device: { platform: "Linux x86_64", touch: 0 }, async walk(given) {
+    const { page, pc } = given, { box, tab, goes } = await pictures(given);
+    pc.files.set(`${SHOP}/c.md`, "# Words");
+    await goes("b.svg");
+    await see(box.getByRole("img", { name: "b.svg" }));
+    await goes("c.md");
+    await see(box.getByRole("heading", { name: "Words" }));
+    await tab("b.svg");
+    await see(box.getByRole("img", { name: "b.svg" }));
+    const at = (await box.boundingBox())!, { x } = (await box.locator("[data-card]").boundingBox())!;
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    // it may have come to rest before anybody has looked twice, so the page writes down where the files are put
+    await page.evaluate("{ globalThis.way = []; new MutationObserver(() => { const all = [...document.querySelectorAll('[data-box]:not([hidden]) [data-card]')].filter((card) => card.style.transform).map((card) => card.getBoundingClientRect().x); if (all.length > 0) way.push(all); }).observe(document.body, { subtree: true, attributeFilter: ['style'] }); }");
+    /** Where they were on the way of a swipe, once that is over. */
+    const wayOf = async (swipes: () => Promise<void>): Promise<number[][]> => {
+      await swipes();
+      await until(() => page.evaluate<boolean>("way.length > 0"));
+      await rests(page);
+      return page.evaluate<number[][]>("way.splice(0)");
+    };
+    // it goes with the fingers, about as far as these, and not there at once when they have left. After so short a way it goes back
+    const way = await wayOf(() => page.mouse.wheel(60, 0)), all = way.filter(({ length }) => length === 3), its = [x, ...way.flatMap(([one, next]) => next ?? one ?? [])], far = Math.min(...its);
+    // both beside it are seen meanwhile, side by side
+    ok(all.length > 0 && all.every(([before, one, behind]) => Math.abs(one! - before! - at.width) < 2 && Math.abs(behind! - one! - at.width) < 2), JSON.stringify([at.width, way]));
+    ok(x - far > 20 && x - far < 80 && its.slice(1, its.indexOf(far) + 1).every((one, i) => its[i]! - one < 50), JSON.stringify(its));
+    await see(box.getByRole("img", { name: "b.svg" }));
+    await wayOf(() => swipe(page, 500));
+    await see(box.getByRole("heading", { name: "Words" }));
+    // the browser is left no turn of it, and goes back to no page over the box
+    const keeps = (): Promise<unknown> => page.evaluate("getComputedStyle(document.documentElement).overscrollBehaviorX");
+    equal(await keeps(), "none");
+    await page.evaluate("{ globalThis.left = 0; addEventListener('wheel', (event) => { if (!event.defaultPrevented) globalThis.left++; }); }");
+    // there is none behind the last one, and nobody leaves the page by that
+    const url = page.url();
+    await swipe(page, 500);
+    // it may move nothing at all, and is over 400 ms after its last turn, by the page's own clock
+    await page.evaluate("new Promise((done) => setTimeout(done, 600))");
+    await rests(page);
+    await see(box.getByRole("heading", { name: "Words" }));
+    // a gentle one leads on as well, though it goes over less than half of the way
+    await page.evaluate("way.splice(0)");
+    await wayOf(() => page.mouse.wheel(-150, 0));
+    await see(box.getByRole("img", { name: "b.svg" }));
+    equal(page.url(), url);
+    equal(await page.evaluate("left"), 0);
+    await page.mouse.move(200, 400);
+    await until(async () => await keeps() !== "none");
+  } },
+  "a swipe leads on by how far the fingers went, also where a busy page draws nothing of it until they have left (#8965)": { size: { width: 1700, height: 800 }, device: { platform: "Linux x86_64", touch: 0 }, async walk(given) {
+    const { page } = given, { box, goes } = await pictures(given);
+    await goes("b.svg");
+    await see(box.getByRole("img", { name: "b.svg" }));
+    const at = (await box.boundingBox())!;
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    await page.evaluate(() => {
+      const frame = requestAnimationFrame;
+      let busy = true;
+      globalThis.requestAnimationFrame = (next) => frame((now) => { if (busy) requestAnimationFrame(next); else next(now); });
+      // the carousel is told of the fingers as of a mouse
+      addEventListener("mouseup", () => { busy = false; document.body.dataset["left"] = ""; }, { once: true });
+    });
+    await page.mouse.wheel(-150, 0);
+    await page.locator("[data-left]").waitFor({ state: "attached" });
+    await rests(page);
+    await see(box.getByRole("img", { name: "a.svg" }));
+  } },
+  "a picture in a file box that is none says so, and a very long one is seen whole": { async walk({ page, pc, open }) {
+    pc.files.set(`${SHOP}/broken.png`, "no picture");
+    pc.files.set(`${SHOP}/long.svg`, '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100000"><rect width="100" height="100000" fill="teal"/></svg>');
+    await open("/pane/pay/file/broken.png");
+    await see(page.getByText("Ovis cannot show this file."));
+    equal(await page.getByRole("button", { name: "Zoom in" }).count(), 0);
+    await open("/pane/pay/file/long.svg");
+    const image = page.getByRole("img", { name: "long.svg" }), room = page.viewportSize()!;
+    await see(image);
+    const { y, height } = (await image.boundingBox())!;
+    ok(y >= 0 && y + height <= room.height, JSON.stringify([y, height]));
+  } },
+  "whatever a swipe led to is seen alone once it has come to rest, and the one beside it lies over it in no picture (#8955)": { size: { width: 1700, height: 800 }, device: { platform: "Linux x86_64", touch: 0 }, async walk(given) {
+    const { page } = given, { box, tab, goes } = await pictures(given);
+    await goes("b.svg");
+    await see(box.getByRole("img", { name: "b.svg" }));
+    // where each of them is as a picture is drawn: a new observer is told after all else of that frame. While a picture lies over the whole window the box under it rests, and one of these may pass the place of its card
+    await page.evaluate(() => {
+      const drawn: number[][] = [];
+      const frame = (): void => {
+        requestAnimationFrame(frame);
+        const last = new ResizeObserver(() => { last.disconnect(); const slides = [...document.querySelectorAll("[data-slide]")]; drawn.push((slides.length > 0 ? slides : [...document.querySelectorAll("[data-box]:not([hidden]) [data-card]")]).filter((one) => getComputedStyle(one).visibility === "visible").map((one) => Math.round(one.getBoundingClientRect().x))); });
+        last.observe(document.body);
+      };
+      Object.assign(globalThis, { drawn });
+      requestAnimationFrame(frame);
+    });
+    /** Both are seen on the way of a swipe, and in no picture two of them in one place. */
+    const swipes = async (far: number, to: Locator): Promise<void> => {
+      await page.evaluate("drawn.splice(0)");
+      await swipe(page, far);
+      await until(() => page.evaluate<boolean>("drawn.some((all) => all.length > 1)"));
+      await rests(page);
+      await see(to);
+      deepEqual((await page.evaluate<number[][]>("drawn")).filter((all) => new Set(all).size < all.length), []);
+    };
+    const at = (await box.boundingBox())!, large = (name: string): Locator => page.getByRole("dialog", { name });
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    await swipes(-500, box.getByRole("img", { name: "a.svg" }));
+    // one that is stopped on its way, by the next one or by a press on a tab, leaves none of them moved, also not one that is out of sight again
+    const stops: [string, () => Promise<void>][] = [["the next one", () => swipe(page, -500)], ["a press on the tab it came from", () => tab("a.svg")], ["a press on the tab it goes to", () => tab("b.svg")], ["a very short one", () => page.mouse.wheel(-20, 0)]];
+    for (const [by, stop] of stops) {
+      await tab("a.svg");
+      await see(box.getByRole("img", { name: "a.svg" }));
+      await swipe(page, 500);
+      await until(() => page.evaluate<boolean>("[...document.querySelectorAll('[data-card]')].some((card) => card.style.transform)"));
+      await stop();
+      await rests(page);
+      deepEqual([by, await box.count(), await page.evaluate("[...document.querySelectorAll('[data-card]')].filter((card) => card.style.transform).length")], [by, 1, 0]);
+    }
+    await tab("a.svg");
+    await see(box.getByRole("img", { name: "a.svg" }));
+    // and so it is over the whole window
+    await box.getByRole("button", { name: "View larger" }).click();
+    await see(large("a.svg").getByText("1 / 2"));
+    await swipes(1_000, large("b.svg").getByText("2 / 2"));
+  } },
   "a picture in a file box is copied with one press": { on: "chromium", async walk({ page, pc, open }) {
     pc.files.set(`${SHOP}/chart.svg`, '<svg xmlns="http://www.w3.org/2000/svg" width="210" height="100"><rect width="210" height="100" fill="teal"/></svg>');
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -608,15 +926,54 @@ export const FILE_WAYS: Ways = {
     await until(() => page.getByRole("img", { name: "chart.svg" }).evaluate((image) => (image as unknown as HTMLImageElement).naturalWidth === 210));
     // all pages share the clipboard, and another one may copy at any time: what the browser took from this one is looked at
     await page.evaluate("{ const { clipboard } = navigator, { write } = clipboard; clipboard.write = async (all) => { if (globalThis.refuses) throw new Error('no'); await write.call(clipboard, all); globalThis.took = all; }; }");
+    const image = page.getByRole("img", { name: "chart.svg" }), before = await image.boundingBox();
     await page.getByRole("button", { name: "Copy image" }).tap();
-    await see(page.getByText("Image copied."));
+    await see(page.locator("[data-toast=done]", { hasText: "Image copied" }));
+    // it lies over the page and moves nothing there
+    deepEqual(await image.boundingBox(), before);
     equal(await page.evaluate(`took[0].getType("image/png").then(createImageBitmap).then(({ width }) => width)`), 210);
     await page.evaluate("globalThis.refuses = true");
     await page.getByRole("button", { name: "Copy image" }).tap();
-    await see(page.getByText("The image could not be copied."));
+    await see(page.locator("[data-toast=failed]", { hasText: "The image could not be copied" }));
     // a text has no such button
     await open("/pane/pay/file/README.md");
     await see(page.getByRole("button", { name: "Edit", exact: true }));
     equal(await page.getByRole("button", { name: "Copy image" }).count(), 0);
+  } },
+  "a link to a session leads there in the same window, on the PC where it was written, and a dev server's page stays a page": { ...PC, async walk({ page, pc, pcs, open }) {
+    using dev = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("<h1>Dev server</h1>", { headers: { "content-type": "text/html" } }) });
+    const mini = pcs.get("mini")!, chat = page.getByRole("log"), at = (): string => { const { pathname, search } = new URL(page.url()); return pathname + search; }, windows: string[] = [];
+    page.context().on("page", (other) => windows.push(other.url()));
+    const link = (words: string): ReturnType<typeof chat.getByRole> => chat.getByRole("link", { name: words, exact: true });
+    pc.another("count", talk({ type: "user", text: "Who needs me?" }, { type: "text", text: `[pay](http://127.0.0.1:7317/?machine=local&pane=pay), [flag](http://127.0.0.1:7317/?machine=mini&pane=flag), [gone](http://127.0.0.1:7317/?pane=w9%3Ap9), [moved](http://127.0.0.1:7317/?ws=refund&pane=log&view=chat), [dev](http://localhost:${dev.port}/?pane=left)\n\n\`\`\`\nhttp://127.0.0.1:7317/?pane=pay\n\`\`\`` }));
+    mini.another("flag", talk({ type: "user", text: "And here?" }, { type: "text", text: "[here](http://127.0.0.1:7317/?machine=local&pane=flag&view=terminal)" }));
+    await open("/pane/count");
+    await page.evaluate("window.stays = true");
+    for (const [words, to] of [["pay", "/pane/pay"], ["http://127.0.0.1:7317/?pane=pay", "/pane/pay"], ["moved", "/pane/refund/terminal"]] as const) {
+      await link(words).click();
+      await until(() => at() === to);
+      await page.goBack();
+      await see(link("pay"));
+    }
+    // one that is closed is told of, and opens no page of Ovis in a box
+    await link("gone").click();
+    await until(() => at().startsWith("/pane/w9%3Ap9"));
+    equal(await page.locator("iframe").count(), 0);
+    await page.goBack();
+    // on another PC, whose own words say `local` for it
+    await link("flag").click();
+    await until(() => at() === "/pc/mini/pane/flag");
+    await link("here").click();
+    await until(() => at() === "/pc/mini/pane/flag/terminal");
+    await open("/pane/count");
+    await link("dev").click();
+    await see(page.frameLocator("iframe").getByRole("heading", { name: "Dev server" }));
+    deepEqual(windows, []);
+    // with Ctrl it is the browser's
+    await open("/pane/count");
+    const [other] = await Promise.all([page.context().waitForEvent("page"), link("pay").click({ modifiers: ["ControlOrMeta"] })]);
+    await until(() => new URL(other.url()).pathname === "/pane/pay");
+    equal(at(), "/pane/count");
+    await other.close();
   } },
 };

@@ -1,5 +1,5 @@
 import type { Asked, Choice, Press, Screen } from "../agent.ts";
-import { asProse, type Cell, cells, joined, linesOf, paragraphs, showsText, unsaidUnder } from "../screen.ts";
+import { asProse, type Cell, cells, isNamed, joined, linesOf, paragraphs, showsText, unsaidUnder } from "../screen.ts";
 
 /** The last line of the screen names the keys, and by that who has them: the line to write on, or a card over it. */
 const footOf = (lines: readonly string[]): string => (lines.findLast(Boolean) ?? "").trim();
@@ -129,13 +129,40 @@ function boxOn(screen: Screen): { text: string; foot: string } | null {
   if (top < 0 || lines.slice(end + 1).filter(Boolean).length !== 1 || !/^│ ❯(?: .*)?│$/.test(first) || !inner.every((line) => /^ *│.*│$/.test(line))) return null;
   // before the first message there are no keys, but its version
   const own = /:/.test(foot) ? /Shift\+Tab:mode|^Enter:send\b|:accept suggestion/.test(foot) : !lines.some((line) => /[└┘]/.test(line));
-  return own ? { text: inner.map((line, at) => line.trim().slice(at === 0 ? 3 : 1, -1).trim()).join("\n").trim(), foot } : null;
+  // a bar stands beside a line that has more rows than room
+  return own ? { text: inner.map((line, at) => line.trim().slice(at === 0 ? 3 : 1, -1).replace(/ █ *$/, "").trim()).join("\n").trim(), foot } : null;
 }
 
-export function input(screen: Screen): "empty" | "draft" | null {
-  const box = boxOn(screen);
-  return box && (!box.text || box.foot.includes(":accept suggestion") ? "empty" : "draft");
+/** With `--minimal` it draws no box: its line stands between a faint one, or what it does now, and its last one. What it proposes there is faint too. */
+function lineOn(screen: Screen): string | null {
+  const lines = linesOf(screen), last = lines.findLastIndex(Boolean), at = lines.findLastIndex((line, row) => row < last && /^❯(?: |$)/.test(line));
+  if (at < 0 || !/ · ctrl\+o transcript$/.test(lines[last]!) || !/^(?:minimal · \/help|[\u2801-\u28ff] \S.*)$/.test(lines[at - 1] ?? "") || !lines.slice(at + 1, last).every((line) => !line || line.startsWith("  "))) return null;
+  return screen.split(/\r?\n/).slice(at, last).map((row) => cells(row).slice(2).flatMap(({ char, dim }) => dim ? [] : char).join("").trimEnd()).join("\n").trim();
 }
+
+export const typed = (screen: Screen): string | null => { const box = boxOn(screen); return !box ? lineOn(screen) : box.foot.includes(":accept suggestion") ? "" : box.text; };
+export function input(screen: Screen): "empty" | "draft" | null {
+  const text = typed(screen);
+  return text === null ? null : text ? "draft" : "empty";
+}
+
+/** What a list of its own stands between, right over the box: the upper one says how many rows there are. */
+const RULE = /^ *─{8,}(?:\d+─)?$/;
+/**
+ * `Agent.takes`. By its source (xai-grok-pager 1.0.45, `views/slash_dropdown.rs`) a paste opens the list of its commands at once, with a `/` before each name, and
+ * Enter runs the one at the pointer. Its frame is recorded for the models. Nothing is pressed where no list came up, but for a command that it is known to have.
+ * A path opens none.
+ */
+export function takes(screen: Screen, name: string, isWhole: boolean): number | null {
+  if (name.includes("/")) return null;
+  const lines = linesOf(screen), end = lines.findLastIndex((line) => /^ *╭─+╮$/.test(line)) - 1, from = lines.findLastIndex((line, at) => at < end && RULE.test(line)) + 1;
+  const rows = from > 0 && RULE.test(lines[end]!) ? lines.slice(from, end) : [], shown = /^ *(?:[❯>] )?\/(\S+)/.exec(rows.find((row) => /^ *[❯>] /.test(row)) ?? rows[0] ?? "")?.[1];
+  // of a plugin's `team:deploy` the last part is enough
+  return shown !== undefined ? Number(isNamed(shown, name, isWhole) || shown.endsWith(`:${name}`)) : isWhole ? null : 0;
+}
+
+/** With `--minimal` the last line tells how many messages wait, and nothing else does. */
+export const queued = (screen: Screen): number => Number(/ · (\d+) queued · \/queue\b/.exec(footOf(linesOf(screen)))?.[1] ?? 0);
 
 /** Esc only looks back; Ctrl+C stops the work, and quits a Grok at rest. Its last line names that key while it works. */
 export const stop = (screen: Screen): string | null => footOf(linesOf(screen)).split("│").some((key) => key.trim() === "Ctrl+c:cancel") ? "ctrl+c" : null;

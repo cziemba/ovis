@@ -14,7 +14,7 @@ import { goesOn, Stands, useShown } from "./task.tsx";
 /** So long until its next words are looked for while it works: nothing says that they are there. */
 const PAUSE_MS = 2_000;
 /** Nobody writes to it here. */
-const NOTHING: readonly Sent[] = [], NONE: Acts = { forget: () => {}, recorded: () => {}, again: null, edit: () => {}, now: null, terminal: null };
+const NOTHING: readonly Sent[] = [], NONE: Acts = { forget: () => {}, recorded: () => {}, showed: () => {}, again: null, edit: () => {}, now: null, terminal: null };
 
 /** What a helper of the pane's agent was told and what it says and does, as in a chat. */
 export function HelperBox({ pc, pane, at, covered, ends }: BoxProps & { at: string }) {
@@ -33,7 +33,7 @@ export function HelperBox({ pc, pane, at, covered, ends }: BoxProps & { at: stri
   }, [reader, asks, runs]);
   const itself = useMemo((): Pane => ({ ...pane, status: runs ? "working" : "done", background: undefined, since: began ?? undefined }), [pane, runs, began]);
   return <Frame icon={Bot} name={task?.title ?? t.helper} place={task && !failed && isOn(pc) && <span className="font-sans tabular-nums"><Stands of={task} /></span>} {...ends}>
-    <div className="flex min-h-0 flex-1 flex-col max-wide:[--over:env(safe-area-inset-bottom,0px)]"><Reaches pc={pc} pane={pane}>
+    <div className="flex min-h-0 flex-1 flex-col max-wide:[--over:env(safe-area-inset-bottom,0px)]"><Reaches pc={pc} pane={itself}>
       <ChatBox reader={reader} pc={useOfPc(pc)} pane={itself} sent={NOTHING} carded={undefined} act={NONE} drafts={null} draftKey={`${address}|${pane.id}|${at}`} front={false} inSight={!covered} offer={undefined} ends={undefined} />
     </Reaches></div>
   </Frame>;

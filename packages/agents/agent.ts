@@ -1,3 +1,4 @@
+import type { Ours } from "../wire/ours.ts";
 import type { Answer, Commands, Detail, Entry, Limit, Page, Question, Runs, Sides, Task } from "../wire/v1.ts";
 import type { ModelChoice } from "./models.ts";
 import type { Work } from "./work.ts";
@@ -13,17 +14,51 @@ export const option = (name: string, ...values: string[]): Readonly<Record<strin
  * this shape, and does without what an agent leaves out: its terminal's text is the chat, and a question is answered in
  * the terminal. Everything here only reads. Who reads the terminal, and who types into it, is the server.
  */
-export interface Agent {
+export type Agent = Known & Line;
+/** What the line tells that an agent takes messages in: each that says whether something stands there says what, too. A message gets its Enter only where it is known again. */
+type Line = { input?: undefined; typed?: undefined; written?: undefined; mayHide?: undefined } | {
+  /**
+   * What it holds now: nothing (its own grey words are nothing), or something typed. null where that cannot be told, or the line
+   * is not on the screen: nothing may be typed then. Without this function nobody knows, and a message is typed without a look.
+   */
+  input(screen: Screen): "empty" | "draft" | null;
+  /**
+   * What stands there row by row, as far as it is in sight, without the list of commands that may be open meanwhile: to know words
+   * again that were just typed, and to take none there for the conversation's. A long paste reads `[paste #1 +30 lines]`, whatever its sign.
+   * It is asked of the rows that a terminal has stored too, which have no colours.
+   */
+  typed(screen: Screen): string | null;
+  /**
+   * All that stands there, without the sign before it; null where it is not on the screen, has more rows than are in sight, or takes an answer.
+   * Ctrl+U takes out what stands before its cursor and Ctrl+K what stands behind it, a row for one or two of either: only where somebody has tried that.
+   */
+  written?(screen: Screen): string | null;
+  /** Nobody has seen its line with more rows than it has room for: it may show their end alone then, and `written` does not tell. */
+  mayHide?: true;
+};
+interface Known {
   /** The folder's name, which the protocol carries. */
   id: string;
   /** What a person reads. */
   name: string;
-  /** The names herdr, herdr-core and the Herdr app have for it, where they differ from `id`. */
+  /** The names herdr, herdr-core and the Herdr app have for it, and it for itself, where they differ from `id`. */
   reportedAs?: readonly string[];
-  /** The agent it is built on, where a runtime takes it for that one, and how its own command is told from that one's. */
-  builtOn?: { id: string; runs(argv: readonly string[]): boolean };
-  /** herdr calls a pane by this other one as well, while that works for it there. `owns`: whether such a program has the terminal itself. */
-  alsoCalled?: { id: string; owns(argv: readonly string[]): boolean };
+  /** The path of its program or script (`commandIn`), where an install gives that file none of these names. */
+  program?: RegExp;
+  /** Whether this command is it, where only more of that tells. */
+  isIt?(argv: readonly string[]): boolean;
+  /** The agent it is built on, by whose name it tells herdr what it does. */
+  builtOn?: string;
+  /** herdr calls a pane by this other one as well, while that works for it there: what it says then is of that one. */
+  alsoCalled?: string;
+  /** The title of its terminal, as neither of those two has one: it tells them apart where herdr names no command. */
+  ownTitle?: RegExp;
+
+  /**
+   * For a program that tells no runtime of itself: what the title of its terminal says that it does, "unknown" where the
+   * title is its own and does not tell, undefined where it is no title of its own.
+   */
+  says?(title: string): "working" | "blocked" | "idle" | "unknown" | undefined;
 
   /** The command that starts it, or goes on with the conversation `resume` names. */
   start?(how: { model?: string; resume?: string }): string[];
@@ -52,11 +87,10 @@ export interface Agent {
    */
   press?(screen: Screen, answer: Choice): Press | null;
   /**
-   * What the line it takes messages in holds now: nothing (its own grey words are nothing), or something typed. null
-   * where that cannot be told, or the line is not on the screen: nothing may be typed then. Without this function
-   * nobody knows, and a message is typed without a look.
+   * Before it does what the answer called `label` says it may ask for a word more, as why not: the key that goes on without
+   * one. null where somebody writes there, undefined where the screen asks nothing of the kind.
    */
-  input?(screen: Screen): "empty" | "draft" | null;
+  asksMore?(screen: Screen, label: string): string | null | undefined;
   /** The key that keeps it from going on by itself once a limit is over; null where its screen does not say that it will. */
   staysPut?(screen: Screen): string | null;
   /**
@@ -74,15 +108,24 @@ export interface Agent {
    */
   names?(path: string): string;
   /**
-   * All that stands in that line, without the sign before it; null where it is not on the screen, or takes an answer.
-   * Ctrl+U takes out what stands before its cursor and Ctrl+K what stands behind it, a row for one or two of either.
+   * For one that takes a skill along only from a list of its own, which opens while a name stands last in its line behind an `@`: the
+   * key that takes this one there (`last`), or that leads to it, by what the screen shows now; "taken" where the name stands last and
+   * was taken from there; "open" where that list does not have it, or not for certain; null where there is no list. Of its `commands`
+   * these are the ones with that sign, and `others` all but this one: a row without room for a whole name may be that of another.
    */
-  written?(screen: Screen): string | null;
+  picks?(screen: Screen, name: string, others: readonly string[]): Extract<Press, { key: string }> | "taken" | "open" | null;
+  /** When the new screen alone cannot identify the input, does the change from the empty line prove this exact paste?
+   * Return false to withhold Enter, undefined to use the ordinary check for a paste that filled the terminal. */
+  pasted?(before: Screen, screen: Screen, words: string): boolean | undefined;
   /**
    * What its terminal shows, by the last lines of that without colours, since it has started or begun a new conversation,
    * where nobody seems to have said anything there yet; null where somebody has, or that is not certain.
    */
   unsaid?(terminal: string): string | null;
+  /** The same where somebody has, as long as the place is in sight: what stands over it is of another conversation, as in a terminal in which it ran before. */
+  since?(terminal: string): string | null;
+  /** What of that the conversation itself says: without what its tools printed, which may be words of any other one, and while it writes an answer without what it quotes, for that is in no record of its own yet. */
+  said?(terminal: string): string;
   /** Tried with the real program: what names its conversation is never the one before while the screen of a new one is empty. Of any other a record counts as proven only while the screen is not empty. */
   namesAtOnce?: true;
   /** Whether the end of its terminal says that something went wrong where nothing is written down yet: only there it is to be read. */
@@ -100,7 +143,7 @@ export interface Agent {
   background?: { told?(words: string): boolean; shown?(screen: Screen): boolean | null };
   /** The runtime can report work across several turns. Consult the prompt only where the record has no answer. */
   activity?(screen: Screen): { working: boolean; count?: number } | null;
-  /** How many questions it says on its screen, while it works, that it goes on without, and that a message answers; null where what covers that, or cuts it off, leaves it open. */
+  /** How many questions it says on its screen that it goes on without, and that a message answers; null where what covers that, or cuts it off, leaves it open. Where they outlast its turn it has `activity` too. */
   asides?(screen: Screen): number | null;
   /** Whether its terminal counts commands that it left running, by its last lines without colours: they end with it, and nobody waits for them. */
   leaves?(terminal: string): boolean;
@@ -127,8 +170,14 @@ export interface Agent {
   tells?(record: string | null, hear: (written: Written | null) => void): () => void;
   /** The next message it proposes by itself. */
   suggestion?(screen: Screen): string | null;
-  /** The key, or two parted by a space, that keeps a message for after this turn, where Enter does something else with it. */
-  queueKey?: string;
+  /**
+   * The key, or two parted by a space, that keeps a message for after this turn, where Enter does something else with it. One
+   * that is not the same everywhere, or that a person can set, is asked for by the pane: any of these does it, and none where
+   * nothing does. `isElsewhere`: it runs on another PC, whose files are not here.
+   */
+  queueKey?: string | ((running: Running, isElsewhere: boolean) => Promise<readonly string[]>);
+  /** Its queue takes a command for words to the model: while it works one goes in with Enter, which has it done at once, as in its terminal. */
+  queuesWords?: true;
   /** How many messages wait in its own queue, for an agent that shows their number, or a part of each, in place of all their words. */
   queued?(screen: Screen): number;
   /**
@@ -157,12 +206,34 @@ export interface Agent {
 
   /** It loses an Enter that comes sooner after the words than this, in ms, though it shows them already. */
   entersAfter?: number;
+  /** On Windows it gets a paste as keys, one after the other: so long each may take, and so long after the last one an Enter is a line break to it, in ms. */
+  asKeys?: { each: number; after: number };
 
   /** What makes words of a message that starts with "!", which many run in the shell of their pane and ask nobody; "" where it is words by itself. Tried with the program: without this nobody knows, and none is sent. */
   shell?: string;
+  /** What begins a message that it would run, where that is more than a "!": `shell` makes words of these too. */
+  signs?: RegExp;
 
   /** What it does for a message that starts with `/` and one of these names, in `folder`. The pane's `processes`, and its conversation where that is known, tell which of a person's settings they have. */
   commands?(folder: string, processes: Running["processes"], record?: string): Promise<Command[]>;
+  /**
+   * For one whose list of commands is open while one stands in its line, and whose Enter takes the chosen row then: how many rows are
+   * `name` where the chosen one is, or begins so and is not `isWhole`; 0 where that is another command, which any may be where it has
+   * none of that name, and null where no such list is.
+   */
+  takes?(screen: Screen, name: string, isWhole: boolean): number | null;
+  /** A paste opens that list for certain, so it is waited for, and "anywhere" also for a word with a `/` that ends a message, which Enter would make the first one of it. Others may open it for keys alone, or did for a paste in an older version: they are looked at for a moment, and only for a command that nobody here knows. */
+  opensList?: true | "anywhere";
+  /** What is to have words behind it that list only writes down, and closes: one more Enter carries it out. */
+  writesDown?: true;
+  /**
+   * Whose row that list has for the command of this name: its own, or that of one which somebody added, beside which may be one of its
+   * own too. "none" for one that is there all the same: a blank behind it closes the list, and Enter carries it out then, as it does
+   * the added one of two. It is "none" as well where Enter would make another command of the name, and takes it as it stands with a blank.
+   * null where nobody here knows of one: a blank may make words to the model of it. For `/deploy` it is `/skill:deploy` where that is
+   * the whole name of it, and Enter may take another for it: that is written in its place. `isElsewhere` as for `queueKey`.
+   */
+  hasRow?(name: string, running: Running, isElsewhere: boolean): Promise<"own" | "added" | "none" | `/${string}` | null>;
 
   /** Its own record of what was said. */
   records?: Records;
@@ -175,6 +246,8 @@ export interface Agent {
   staysAtWork?: true;
   /** What is left of its accounts' allowance. */
   limits?: Limits;
+  /** Its helpers ask nobody before they do something: whatever its terminal asks is of the conversation itself. */
+  quietHelpers?: true;
 }
 
 interface Run { argv: readonly string[]; input: string; folder: string; env?: Readonly<Record<string, string | undefined>>; /** What it keeps all the same, where that is known before. */ left?: string }
@@ -215,7 +288,7 @@ export interface Account {
   /** The name does not say whose it is: another PC may have the same for somebody else. */
   here?: true;
   /** The key the program has now, with the plan it notes beside it, or why there is none: it has ended, and only the program makes a new one; or the keychain does not give it. `as`: how the maker wants it, where that is not `Bearer`. */
-  key(): Promise<{ key: string; as?: string; plan?: string | null } | { none: "signed_out" | "locked" }>;
+  key(): Promise<{ key: string; /** The scheme it goes by, `Bearer` where nothing is said; null where its maker looks for it in what is asked alone. */ as?: string | null; plan?: string | null } | { none: "signed_out" | "locked" }>;
   /** What the program itself showed last, and when, for the time its maker does not answer. */
   shown?(): Promise<Pick<Limit, "windows"> & { read: number } | null>;
 }
@@ -234,28 +307,42 @@ export type Screen = string;
  * A question as far as its screen tells it: which time it was asked is the server's to know. `cut`: the screen shows only
  * a part of `about`, or of an answer that ends with `…`. The whole is the `detail` of the record's call that has no
  * answer yet, and holds that part; where none does, the question is for the terminal. `plan`: the same call has as Markdown
- * what the screen shows drawn, and where none does, that has to do. `left`: for so many seconds its program still waits.
+ * what the screen shows drawn, and where none does, that has to do. `called`: its program may leave out some of a call, or put
+ * two lines on one row, and says nothing of it. So the card has what the record's call of this `tool` was given, where that is
+ * certain. `part`: what the screen has of that call alone, `…` where none of it can be read, and empty where the tool says
+ * nothing of its calls. `beside`: what the program says of it by itself, as why it asks. Without a `tool` something covers what
+ * it is about, and nothing on the screen tells which call that is. `alone`: the one file of a change that it shows, though there
+ * may be others. What stands under the answer that allows it says so, until the record's call tells. `elsewhere`: another
+ * conversation asks, so its call is in no record of this one.
+ * `under`: what stands under an answer, by that one's id, where the program shows it only while its pointer is there. The
+ * question stays the same one, but only who has seen these words can give that answer, and with `MORE` behind them nobody from a card (`answersOf`).
+ * `left`: for so many seconds its program still waits.
+ * `writing`: its line for own words is open, and nothing on the screen tells whether it takes several.
  */
-export type Asked = Omit<Question, "kind" | "id" | "pane" | "asked" | "ends" | "screen"> & { cut?: true; left?: number | undefined };
-export type Choice = Pick<Answer, "options" | "text" | "over">;
+export type Asked = Omit<Question, "kind" | "id" | "pane" | "asked" | "ends" | "screen" | "ours"> & {
+  ours?: Ours[keyof Ours][] | undefined; cut?: true; called?: { tool?: string; part: string; beside?: string }; alone?: string; elsewhere?: true; under?: Readonly<Record<string, string>> | undefined; left?: number | undefined; writing?: true;
+};
+/** `many`: the card took several. */
+export type Choice = Pick<Answer, "options" | "text" | "over"> & { many?: boolean };
 
 /**
  * One key by its name (`enter`, `down`, `space`, `s`), or text to paste. `at` is how the dialog stands before it, so that
- * two keys down in a row are two presses. `last` hands the answer in.
+ * two keys down in a row are two presses. `last` hands the answer in, or with `shows` only has the program say what that one
+ * means: it stands under it then (`Asked.under`), and is given anew by whoever has seen that.
  */
-export type Press = { at: string } & ({ key: string; last?: true } | { text: string });
+export type Press = { at: string } & ({ key: string; last?: true; shows?: true } | { text: string });
 
 /** A picture as a record keeps it: `data` in base64. */
 export interface Picture { type: string; data: string }
 
 /** One file or database row, an identified but unwritten conversation, several files of which its program has each open
- * and the screen tells one (`among`), a conflict (null), or no evidence (undefined). */
-export type Claim = string | { path: string; as: string } | { begun: string } | { among: readonly string[] } | null | undefined;
+ * and the screen tells one (`among`; `moves`: it goes from one to another at work as well), a conflict (null), or no evidence (undefined). */
+export type Claim = string | { path: string; as: string } | { begun: string } | { among: readonly string[]; moves?: true } | null | undefined;
 
 export interface Records {
   /** Records that may be the pane's, likeliest first. Which one it is, the screen decides: `read` it and compare, or ask what it is `known` by. */
   of(running: Running): Promise<string[]>;
-  /** The last lines of a record that its agent's screen shows too, as many as a record is known by: the end of what `read` tells as `shown`, where that can be told without reading a page. */
+  /** The last lines of a record that its agent's screen shows too, as many as a record is known by: the end of what `read` tells as `shown`, where that takes less than `read` does. */
   known?(record: string): Promise<string[]>;
   /**
    * Which record the pane's program itself says it is in. A live selection is asked for
@@ -263,8 +350,10 @@ export interface Records {
    * screen. With `fresh`, any cached answer is set aside (for a check before typing).
    */
   own?(running: Running, records: readonly string[], fresh?: boolean): Promise<Claim>;
-  /** A live, pane-specific hook. A shared server's hook is never one. */
-  reported?(running: Running, report: NonNullable<Running["report"]>): Promise<Claim>;
+  /** A live, pane-specific hook. A shared server's hook is never one. `hint`: the programs inside the pane have this hook as well, so its record is the pane's own only as far as the screen bears that out; undefined where it names none that could be. */
+  reported?(running: Running, report: NonNullable<Running["report"]>): Promise<Claim | { hint: string | undefined }>;
+  /** Whether a program talks there and nobody else: no terminal shows that, though it may have been started in this very one. */
+  fed?(record: string): Promise<boolean>;
   /** With `holds`: words make none of its records certain here, as several conversations that quote each other are open. Asked only where `own` tells nothing. */
   crowded?(running: Running): boolean;
   /** Its `own` tracks every change of conversation itself (such as a live process lock), so `Chats` asks it first. */
@@ -274,9 +363,11 @@ export interface Records {
    * before `after` is not so any more, as somebody went back to an earlier message: read the newest again. With `files` a
    * turn that ends tells what it changed, for which more of the record is read.
    */
-  read(record: string, from?: ({ before?: string } | { after: string }) & { files?: boolean }): Promise<Stretch | null>;
+  read(record: string, from?: ({ before?: string; retained?: true } | { after: string }) & { files?: boolean }): Promise<Stretch | null>;
   /** What goes on beside its answers, since its last turn began, or with `far` as far back as somebody looks. It may be asked every few seconds: who is asked again reads only what is new. */
-  work?(record: string, far?: boolean): Promise<Pick<Work, "goesOn" | "tasks" | "plan" | "made" | "calls" | "queue" | "rings" | "goal" | "worked" | "whole" | "activity">>;
+  work?(record: string, far?: boolean): Promise<Pick<Work, "goesOn" | "tasks" | "plan" | "made" | "titles" | "calls" | "queue" | "rings" | "goal" | "worked" | "whole" | "activity">>;
+  /** For one that stays in its conversation while it works: whether a turn goes on there, by its own lines. One that was open while the pane rested, at `since`, and has written nothing after that ended with its program, which nobody writes down. */
+  inTurn?(record: string, since?: number): Promise<boolean>;
   /** Whether it left commands running, since then, whose end it does not tell: only that nobody knows. */
   leaves?(record: string, since: number): Promise<boolean>;
   /** The pages it has put on the web, the last one first. All of a record is read for them, once. */
@@ -285,12 +376,19 @@ export interface Records {
   sides?(record: string): Promise<Sides>;
   /** The record of the helper that one of these tasks is: `read`, and all that reads a record, takes it too. null for a task that is none, or has none yet. */
   helper?(record: string, task: string): Promise<string | null>;
+  /**
+   * The records in which a call may wait whose request stands in the same terminal: of all that this conversation has begun, and
+   * of what these have. With this function nobody else asks there but a program. Without it a helper may that nothing names yet.
+   */
+  family?(record: string): Promise<string[]>;
+  /** The folder beside the project in which it keeps files for this conversation, and from which it names them; null where there is none. */
+  scratch?(record: string): Promise<string | null>;
   /** The model of its last answer and how many tokens that had to read, where `read` tells no `runs`. */
   ran?(record: string): Promise<Pick<Task, "model" | "tokens">>;
   /** All of an entry whose `detail` is true: what a tool was given, and what it answered. */
-  detail(record: string, entry: string): Promise<Detail & { /** Which call it was, as the program names it. */ call?: string } | null>;
+  detail(record: string, entry: string, end?: number): Promise<Detail & { /** Which call it was, as the program names it. */ call?: string } | null>;
   /** The picture `n` of an entry that has `pictures`, which only such records tell. */
-  picture?(record: string, entry: string, n: number): Promise<Picture | null>;
+  picture?(record: string, entry: string, n: number, end?: number): Promise<Picture | null>;
   /** Another one whenever the record has changed: cheap enough to ask of every candidate, every second. */
   mark(record: string): Promise<string>;
   /** How many bytes it has, where it is a file of its own. */

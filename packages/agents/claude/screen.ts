@@ -1,5 +1,5 @@
 import type { Asked, Choice, Press, Screen } from "../agent.ts";
-import { asProse, beginsText, type Cell, cells, colorsUnder, dedented, joined, linesOf, numbered, paragraphs, placed, type Row as Numbered, SENDS, showsText, tabsIn, UNREADABLE, unsaidUnder, upTo } from "../screen.ts";
+import { asProse, beginsText, type Cell, cells, colorsUnder, dedented, joined, linesOf, numbered, paragraphs, parted, placed, type Row as Numbered, SENDS, showsText, tabsIn, UNREADABLE, unsaidUnder, upTo } from "../screen.ts";
 
 /**
  * Claude Code draws all its dialogs alike since 2.1.340, and this reads that one form: a rule across the pane, what it is
@@ -19,11 +19,38 @@ interface Dialog {
   /** Without rows, the key of each answer. */
   each?: string[];
 }
-interface Row extends Omit<Numbered, "indent"> { ticked: boolean | null }
+interface Row extends Pick<Numbered, "label" | "more"> { ticked: boolean | null }
 
 function ticked({ label, more }: Numbered): Row {
   const [, box, words] = /^\[([ ✔])\] (.*)$/.exec(label) ?? [];
   return { label: words ?? label, more, ticked: box === undefined ? null : box === "✔" };
+}
+
+/** What goes across all of Claude's part of the screen: the rule over a dialog, which may have a hint in it, and the dashes around a command. */
+const ACROSS = /^(?:─{8,}|╌{8,}|▔{8,}(?: [^▔]+ ▔(?=[ │]|$))?)/;
+/** Where in a line a `│` stands in this column, or -1. */
+const barAt = (line: string, column: number): number => Array.from(line.matchAll(/│/g), ({ index }) => index).find((at) => Bun.stringWidth(line.slice(0, at)) === column) ?? -1;
+/**
+ * The lines of a screen as `given`, and as far as they are Claude's `own`: right of them its panel of changes may stand (`/diff`), as high as the pane and with any code in it.
+ * That begins behind a line in each row, or behind a blank, and one of its first rows ends in a `✕`. `side` is how wide Claude's part is then, or null where nothing tells;
+ * without a panel it is Infinity. `sure`: a line tells it, and not the length of a rule alone.
+ */
+function partOf(screen: Screen): { given: string[]; own: string[]; side: number | null; sure: boolean } {
+  const given = linesOf(screen), rows = given.slice(0, given.findLastIndex(Boolean) + 1), rules = rows.map((row) => ACROSS.exec(row)?.[0] ?? ""), closes = rows.slice(0, 3).filter((row) => / {16}✕$/.test(row));
+  // one of Claude's rules ends at its line, or nothing stands between that and the `✕`, which is far from it. Quotes have a line in each row too, and so has a table, with a `✕` in its last cell
+  const lines = [...rows.flatMap((row, at) => rules[at] && row[rules[at].length] === "│" ? [rules[at]] : []), ...closes.flatMap((row) => /^(.*)│ *✕$/.exec(row)?.[1] ?? [])].map((before) => Bun.stringWidth(before));
+  if (lines.length === 0 && closes.length === 0) return { given, own: given, side: Infinity, sure: false };
+  const edge = lines.find((column) => rows.every((row) => barAt(row, column) >= 0));
+  if (edge !== undefined) return { given, own: rows.map((row) => row.slice(0, barAt(row, edge)).trimEnd()), side: edge, sure: true };
+  // one with the name of a session in it looks shorter, and is never the only one over a dialog
+  const width = Math.max(0, ...rules.map((rule) => Bun.stringWidth(rule)));
+  return { given, own: width > 0 ? rows.map((row) => upTo(row, width)) : given, side: width || null, sure: lines.includes(width) };
+}
+
+/** The screen without such a panel, and then without colours. */
+export function own(screen: Screen): Screen {
+  const { own, side } = partOf(screen);
+  return side === Infinity ? screen : own.join("\n");
 }
 
 /** The width of the rule that opens a dialog. A side panel may stand right of it; a named session's rule ends in one more dash. */
@@ -49,13 +76,16 @@ const ASKS = /^\s*Ask(?: · |\s{2}|$)/;
 
 /** The last thing on the screen, where that ends in the keys of a dialog. */
 function bottomOf(screen: Screen) {
-  const all = linesOf(screen);
+  const { given, own: all, side } = partOf(screen);
+  if (side === null) return null;
   // of a dialog higher than the pane Claude draws the lower part, or leaves out some of the answers, and says so
   const left = all.map((line) => /^ *(↑ \d+ more lines?)?(?: · )?(\+\d+ (?:more options?|.*…))?$/.exec(line)), drawn = all.map((line, at) => left[at] ? "" : line);
   const low = left.some((one) => one?.[1]);
   const rule = low ? -1 : drawn.findLastIndex((line) => openingRule(line) !== null);
   if (rule < 0 && !low) return null;
   const width = rule < 0 ? Math.max(...drawn.map((line) => Bun.stringWidth(line))) : openingRule(drawn[rule]!)!;
+  // a terminal may draw a sign wider than it is measured here, and all that stands behind it elsewhere: rather no dialog than one with a letter of the panel in it
+  if (side < Infinity && new Set(given.slice(Math.max(rule, 0), all.length).map((line) => Bun.stringWidth(line) > side ? parted(line, side)[1][0] : " ")).size > 1) return null;
   // over what it asks in plan mode stands the file of the plan, on the next line where that has more room for it
   const top = /^\s*Planning:(?: \/| [A-Z]:\\|$)/.test(drawn[rule + 1] ?? "") ? drawn.indexOf("", rule + 1) : rule;
   const lines = drawn.slice(top + 1).map((line) => upTo(line, width));
@@ -83,7 +113,9 @@ function dialogOn(screen: Screen): Dialog | null {
   if (modes) return modes;
   const plain = body.map((line) => line.replace("❯", " "));
   const marked = body.flatMap((line, at) => /^\s*❯ /.test(line) ? [at] : []);
-  const one = plain.findLastIndex((line) => NUMBERED.exec(line)?.[2] === "1");
+  // what stands under an answer may have numbers of its own, set in further: the words of all answers begin where those at `❯` do
+  const inset = (line = ""): number => /^ *(?:\d+\. +)?/.exec(line)![0].length, isAnswer = (line: string): boolean => NUMBERED.test(line) && inset(line) === inset(plain[marked[0]!]);
+  const one = plain.findLastIndex((line) => isAnswer(line) && /^ +1\. /.test(line));
   const column = (line: string): number => line.search(/\S/);
   // rows without numbers begin in one column, and what they answer may stand right over them in another
   const start = one >= 0 ? one : plain.findLastIndex((line, at) => at < marked[0]! && column(line) !== column(plain[marked[0]!]!)) + 1;
@@ -100,15 +132,15 @@ function dialogOn(screen: Screen): Dialog | null {
   const said = above.map((line) => !plan && /^\s*│/.test(line) ? line.replace(/│ ?/, "") : /^\s*[╌─]{8,}$/.test(line) ? "" : line.replace(/ {2,}[↑↓]$/, "")), head = paragraphs(said);
   if (!rows || marked.length !== 1 || marked[0]! < start || head.length === 0) return null;
 
-  const row = (at: number) => body.slice(start, at + 1).filter((line) => NUMBERED.test(line.replace("❯", " ")) || one < 0).length - 1;
-  const cursorAt = marked[0]!;
-  const on = { rows, cursor: row(cursorAt), write: null, submit: null, take: "enter" };
+  const cursorAt = marked[0]! - start, onSubmit = /^\s*❯ +(?:Submit|Next)$/.test(body[marked[0]!]!), cursor = list ? list.findIndex(({ at }) => at === cursorAt) : cursorAt;
+  if (cursor < 0 && !(asks && onSubmit)) return null;
+  const on = { rows, cursor, write: null, submit: null, take: "enter" };
   const title = joined(head[0]!);
 
   if (asks) {
     // behind "Ask", one tab for each question and one to hand them in, in as many rows as they need
     const from = top + 1 + body.findIndex(Boolean), tabs = /\bSubmit$/.test(title) ? tabsIn(screen.split(/\r?\n/).slice(from, from + head[0]!.length).flatMap((line) => within(line, width))) : null;
-    const dialog = asked(on, head.slice(1), width - 6, /^\s*❯ +(?:Submit|Next)$/.test(body[cursorAt]!), tabs !== null);
+    const dialog = asked(on, head.slice(1), width - 6, onSubmit, tabs !== null);
     // on the look at all answers there is no question for it to head
     const topic = dialog?.asked.sends ? "" : tabs ? tabs.name.replace(/ ✔$/, "") : /^Ask · (.+)/.exec(title)?.[1];
     // on the row for own words the key moves in those
@@ -192,7 +224,7 @@ function columns(on: Omit<Dialog, "asked">, title: string): Dialog | null {
   });
   if (options.length < 2 || options.includes(null)) return null;
   const [name] = title.split(" Your ");
-  return { ...on, take: "s", asked: { text: `${name} for this session`, about: null, many: false, write: false, options: options.flatMap((option) => option ?? []) } };
+  return { ...on, take: "s", asked: { text: `${name} for this session`, ours: [" for this session"], about: null, many: false, write: false, options: options.flatMap((option) => option ?? []) } };
 }
 
 /** Claude asks something, or waits in a dialog that has no room for all of it. herdr sees neither for certain. */
@@ -200,9 +232,19 @@ function waits(screen: Screen): boolean {
   const found = bottomOf(screen);
   return found !== null && found.keys.some((key) => /^esc to cancel$/i.test(key)) && (found.low || found.folded || ASKS.test(found.body.find(Boolean) ?? ""));
 }
-export const question = (screen: Screen): Asked | null => dialogOn(screen)?.asked ?? (waits(screen) ? UNREADABLE : null);
+/** Somebody has scrolled up in it while it asks. That stands on the last row alone, over what is there, with the key that leads back as this PC calls it; under it only a named session's rule. */
+const AWAY = /Waiting for your answer (?:· \S+ to scroll|\(\S+\) ↓)/;
+function isAway(screen: Screen): boolean {
+  // without a line nobody knows whether these words are Claude's or some code in the panel, and no key may go into a dialog that is only quoted in the view
+  const { given, own, sure } = partOf(screen), rows = sure ? own : given.filter(Boolean), last = rows.at(-1) ?? "";
+  // a blank row under them is one of the view as well where the line goes on beside it: then they are only said
+  return AWAY.test(last) || (/^──/.test(last) && AWAY.test(rows.at(-2) ?? ""));
+}
+const UNSEEN: Asked = { text: "The question is out of view in the terminal.", away: true, about: null, options: [{ id: "1", label: "Show the question", detail: null }], many: false, write: false };
+export const question = (screen: Screen): Asked | null => isAway(screen) ? UNSEEN : dialogOn(screen)?.asked ?? (waits(screen) ? UNREADABLE : null);
 
 export function press(screen: Screen, { options, text, over: was }: Choice): Press | null {
+  if (isAway(screen)) return !text && options.join() === "1" ? { at: "", key: "ctrl+end", last: true } : null;
   const dialog = dialogOn(screen);
   if (!dialog) return null;
   const { asked: { many, options: offered }, rows, cursor, write, submit, take, each } = dialog;
@@ -236,9 +278,9 @@ function rules(plain: readonly string[]): [top: number, end: number] | null {
 
 /** The box a message is typed into: the rows between the screen's last two rules, and none where a dialog has its place. */
 function box(screen: Screen): Cell[][] | null {
-  const raw = screen.split(/\r?\n/), plain = linesOf(screen), found = rules(plain);
+  const raw = screen.split(/\r?\n/), { own: plain, side } = partOf(screen), found = rules(plain);
   if (!found) return null;
-  const [top, end] = found, width = openingRule(plain[end]!) ?? Infinity;
+  const [top, end] = found, width = openingRule(plain[end]!) ?? side ?? Infinity;
   return raw.slice(top + 1, end).map((line) => within(line, width));
 }
 
@@ -248,7 +290,7 @@ function atList(screen: Screen, raw: readonly string[], above: readonly string[]
   const typed = written(screen);
   if (!typed || !/(?:^|\s)@/.test(typed) || input(screen) === "empty") return false;
   if (!screen.includes("\x1b[")) return true;
-  const under = colorsUnder(screen), tints = new Set<string>();
+  const under = colorsOf(screen), tints = new Set<string>();
   return raw.every((line, at) => {
     const shown = within(line, width).filter(({ char }) => char.trim());
     if (shown.length === 0 || shown.some(({ back }) => back)) return false;
@@ -266,9 +308,9 @@ function atList(screen: Screen, raw: readonly string[], above: readonly string[]
 
 /** Whether a recognised list or view covers part of the screen and takes the first Esc. */
 export function covers(screen: Screen): boolean {
-  const plain = linesOf(screen), found = rules(plain);
+  const { own: plain, side } = partOf(screen), found = rules(plain);
   if (!found) return bottomOf(screen) !== null || /\besc to (?:close|cancel|exit|back|dismiss|decline)\b/i.test(joined(plain.filter(Boolean).slice(-3)));
-  const [top, end] = found, width = openingRule(plain[end]!) ?? Infinity;
+  const [top, end] = found, width = openingRule(plain[end]!) ?? side ?? Infinity;
   const over = plain.slice(0, top).map((line) => upTo(line, width)), from = over.findLastIndex((line) => !line) + 1, above = over.slice(from);
   if (above.some((line) => /^ +❯ /.test(line)) || plain.slice(end + 1).some((line) => /^ +❯ /.test(line))) return true;
   return plain[top + 1]!.startsWith("❯") && atList(screen, screen.split(/\r?\n/).slice(from, top), above, width);
@@ -280,9 +322,18 @@ function within(line: string, width: number): Cell[] {
   return cells(line).filter(({ char }) => (column += Bun.stringWidth(char)) <= width);
 }
 
+/** The colours under its box, without those of the panel: code in that may have the one of what somebody types. */
+const colorsOf = (screen: Screen): ReadonlySet<string> => { const { side } = partOf(screen); return colorsUnder(screen, (line) => within(line, side ?? Infinity)); };
+
 /** What an editor beside Claude has selected is told in the box, and is nothing typed. */
 const SIGN = /^❯\s?(?:\[⧉ [^\]]+\])?/;
 export const written = (screen: Screen): string | null => box(screen)?.map((row) => row.map(({ char }) => char).join("")).join("\n").replace(SIGN, "").trim() ?? null;
+
+/** For a long paste it has a sign with the number of its breaks, and with none for one row. Those of pictures may stand beside that. */
+export function typed(screen: Screen): string | null {
+  const text = written(screen), [, before = "", breaks, behind = ""] = /^((?:\[Image#\d+\])*)\[(?:Pasted|\.{3}Truncated)text#\d+\+(\d+)lines?(?:\.{3})?\]((?:\[Image#\d+\])*)$/.exec(text?.replace(/\s+/g, "") ?? "") ?? [];
+  return breaks === undefined ? text : `${before}[paste #1 +${Number(breaks) + 1} lines]${behind}`;
+}
 
 /** Its tip for a new conversation, and how to get at the messages that wait. */
 const HINT = /^(?:Try "[^"]*"$|Press\s+up\s+to\s+edit\b)/;
@@ -297,7 +348,7 @@ function greyIn(screen: Screen): string | null | undefined {
   if (!words) return "";
   let length = 0;
   const all = found.filter(({ char }) => (length += char.length) > from), typed = all.filter(({ char }) => char.trim());
-  const [first, ...rest] = typed, cursor = all.find(({ inverse }) => inverse), under = colorsUnder(screen);
+  const [first, ...rest] = typed, cursor = all.find(({ inverse }) => inverse), under = colorsOf(screen);
   // The cursor is drawn over the first letter of its own words, or nowhere, and somebody may have moved theirs there. In a
   // dark theme they are dim. In a light one, or somebody's own, they have the colour of what stands under the box, and a
   // command that was typed may have the same. Without colours only its hints are known
@@ -314,7 +365,7 @@ export function input(screen: Screen): "empty" | "draft" | null {
 }
 
 /** Without the mode of its editor, for who types as in vim. */
-const underBox = (screen: Screen): string[] => { const lines = linesOf(screen); return lines.slice(lines.findLastIndex((line) => openingRule(line) !== null) + 1).map((line) => line.replace(/^( *)-- [A-Z ]+ -- /, "$1")); };
+const underBox = (screen: Screen): string[] => { const { own: lines } = partOf(screen); return lines.slice(lines.findLastIndex((line) => openingRule(line) !== null) + 1).map((line) => line.replace(/^( *)-- [A-Z ]+ -- /, "$1")); };
 /** The mode it is in, which stands under its box whatever it is: "manual", "plan" or "auto mode", "accept edits". A dialog covers it. */
 export const modeOf = (screen: Screen): string | undefined => box(screen) ? underBox(screen).flatMap((line) => /^ *(?:⏸|⏵⏵) (\S.*?) on\b/.exec(line)?.[1] ?? []).at(-1) : undefined;
 
@@ -340,7 +391,7 @@ const NOW = [/^\s*\(ctrl\+b to run in background\)$/, /^\s*⎿\s+Queued · .+ to
  * the calls of an answer only once that is whole. Only commands: what else it does then nobody has tried.
  */
 export const readsNow = (screen: Screen, calls: readonly string[]): string | null =>
-  calls.length > 0 && calls.every((name) => name === "Bash") && NOW.every((hint) => linesOf(screen).some((line) => hint.test(line))) ? "ctrl+x ctrl+s" : null;
+  calls.length > 0 && calls.every((name) => name === "Bash") && NOW.every((hint) => partOf(screen).own.some((line) => hint.test(line))) ? "ctrl+x ctrl+s" : null;
 
 export function suggestion(screen: Screen): string | null {
   const grey = greyIn(screen);
@@ -348,4 +399,4 @@ export function suggestion(screen: Screen): string | null {
 }
 
 /** Its name stands beside its picture, or in the frame around both. It puts that up anew for `/clear`. What it does by a name nobody has said to it, but where it was told to make a conversation shorter there is one. */
-export const unsaid = (terminal: string): string | null => written(terminal) === null ? null : unsaidUnder(terminal, /^(?: *[▐▛█▜▌▝▘]+ +|╭─+ )Claude Code v\d[\d.]*(?: ─*╮)?$/, /^ ?(?:❯(?! *\/(?!compact\b))|[●⏺])/);
+export const unsaid = (terminal: string): string | null => written(terminal) === null ? null : unsaidUnder(own(terminal), /^(?: *[▐▛█▜▌▝▘]+ +|╭─+ )Claude Code v\d[\d.]*(?: ─*╮)?$/, /^ ?(?:❯(?! *\/(?!compact\b))|[●⏺])/);

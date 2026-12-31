@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { itself } from "../../../packages/agents/homes.fixture.ts";
 import { records } from "../../../packages/agents/opencode/records.ts";
 import { heldBy } from "./next-held.ts";
 
@@ -15,6 +16,7 @@ linux("an OpenCode report selects its row in the private TUI or service database
   mkdirSync(join(data, "opencode"), { recursive: true });
   const child = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 15000)"], { env: { HOME: dir, XDG_DATA_HOME: data } });
   try {
+    itself(child);
     process.env["OPENCODE_DB"] = host;
     const running = { folder: "/shop", processes: [{ pid: child.pid, argv: ["opencode"] }], session: null };
     const read = (id: string) => heldBy("opencode", "p", { ...running, report: { agent: "opencode", source: "herdr:opencode", kind: "id", value: id } }, "herdr", true);
@@ -42,7 +44,7 @@ linux("the live Claude session overrides a stale hook and follows the process ac
   const dir = mkdtempSync(join(tmpdir(), "claude-foreground-"));
   const child = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 15000)"], { env: { HOME: dir, CLAUDE_CONFIG_DIR: dir } });
   try {
-    const { pid } = child, a = crypto.randomUUID(), b = crypto.randomUUID();
+    const { pid } = itself(child), a = crypto.randomUUID(), b = crypto.randomUUID();
     const procStart = readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").at(-1)!.split(" ")[19];
     const note = (sessionId: string, start = procStart): void => writeFileSync(join(dir, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId, procStart: start, kind: "interactive", cwd: "/shop" }));
     const path = (id: string): string => join(dir, "projects", "-shop", `${id}.jsonl`);
@@ -104,4 +106,34 @@ linux("an open rollout belongs to the foreground Codex, never to another viewer 
     } finally { child.kill(); await child.exited; }
   }
   rmSync(dir, { recursive: true, force: true });
+});
+
+linux("the foreground DeepSeek Harness is in the session whose lock it holds, and once it has let go of that the screen tells whether it still is", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "dsh-foreground-")), shim = ["node", "/usr/lib/node_modules/@deepseek-harness-tui/dsh-tui/lib/host-entry.js"];
+  const make = (version: number): { lock: string; log: string } => {
+    const id = crypto.randomUUID(), folder = join(dir, "sessions", "shop", id), log = join(folder, "session.v4.jsonl.zstd"), lock = join(folder, "session.lock");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(log, Bun.zstdCompressSync(JSON.stringify({ type: "session", version, id, cwd: "/shop", delegationDepth: 0 }) + "\n"));
+    writeFileSync(lock, "");
+    return { lock, log };
+  };
+  const own = make(4), next = make(5);
+  // it takes the lock that it is told of in place of the one before, or none
+  const child = Bun.spawn([process.execPath, "-e", `
+    const { openSync, closeSync } = require("node:fs"); let held;
+    require("node:readline").createInterface({ input: process.stdin }).on("line", (lock) => { if (held !== undefined) closeSync(held); held = lock ? openSync(lock, "r") : undefined; console.log("done"); });
+  `], { env: { HOME: dir, DSH_HOME: dir }, stdin: "pipe", stdout: "pipe" }), said = child.stdout.getReader();
+  const takes = async (lock: string): Promise<void> => { void child.stdin.write(`${lock}\n`); await child.stdin.flush(); await said.read(); };
+  try {
+    const read = (argv = shim) => heldBy("dsh-tui", "p", { folder: "/shop", processes: [{ pid: child.pid, argv }], session: null }, "herdr", true);
+    await takes("");
+    expect(await read()).toBeUndefined();
+    await takes(own.lock);
+    expect([await read(), await read(["node", "server.js"])]).toEqual([own.log, undefined]);
+    await takes("");
+    expect(await read()).toEqual({ among: [own.log] });
+    // that one is written in another way: none before it may stand in its place
+    await takes(next.lock);
+    expect(await read()).toBeNull();
+  } finally { child.kill(); await child.exited; rmSync(dir, { recursive: true, force: true }); }
 });

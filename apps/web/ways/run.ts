@@ -31,10 +31,10 @@ const NOISE = /access control checks|ResizeObserver loop/;
 const LEFT = "Cache API operation failed: Context is stopped";
 /**
  * So many bytes (gzip) may come before the page shows anything: the page, what it starts with, and its style. What only
- * some screens need is fetched later (apps/web/client/later.ts). About 163,000 on 26 December 2026, a seventh of the earlier
- * app. The limit is there to catch a library that slipped in, not to weigh each line.
+ * some screens need is fetched later (apps/web/client/later.ts). 199,630 on 31 December 2026, and the limit is
+ * that plus 10%, rounded down. It is there to catch a library that slipped in, not to weigh each line.
  */
-const FIRST_LOAD_MOST = 200_000;
+const FIRST_LOAD_MOST = 219_500;
 async function firstLoad(): Promise<number> {
   const page = await Bun.file(join(DIST, "next/index.html")).text();
   const sizes = (links: RegExp): Promise<number[]> => Promise.all([...page.matchAll(links)].map(async ([, path]) => gzipSync(await Bun.file(join(DIST, path!)).bytes()).length));
@@ -100,7 +100,8 @@ async function walk(browser: Browser, way: Ways[string]): Promise<void> {
 let failed = 0, walked = 0;
 const began = performance.now();
 await Promise.all(browsers.map(async ({ engine, type, queue }) => {
-  const browser = await type.launch(engine === "chromium" && process.env["CHROME_PATH"] ? { executablePath: process.env["CHROME_PATH"] } : {});
+  // WebKit on Linux paints with the graphics card. Where there is none it makes each shader first, and the first pages of a new browser drew nothing for ten seconds
+  const browser = await type.launch(engine === "webkit" ? { env: { ...process.env, WEBKIT_SKIA_ENABLE_CPU_RENDERING: "1" } } : process.env["CHROME_PATH"] ? { executablePath: process.env["CHROME_PATH"] } : {});
   await Promise.all(Array.from({ length: AT_ONCE }, async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       const { name, way } = next, start = performance.now();

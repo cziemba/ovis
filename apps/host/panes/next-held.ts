@@ -6,7 +6,7 @@ import { codex } from "../../../packages/agents/codex/agent.ts";
 import { isReadable as isDshReadable } from "../../../packages/agents/dsh-tui/records.ts";
 import { isReadable } from "../../../packages/agents/grok/store.ts";
 import { selected as opencodeRecord } from "../../../packages/agents/opencode/records.ts";
-import type { Owner, Running, Runtime } from "../../../packages/api/runtime.ts";
+import type { Inner, Owner, Running, Runtime } from "../../../packages/api/runtime.ts";
 import { userHome } from "../../../packages/protocol/user-home.ts";
 import { claudeForegroundSession, claudeMovedSession, claudeProcessRecord, claudeShownJobs, defaultClaudeConfigDir, ownedClaudeFile, processClaudeConfigDir } from "../agents/claude/claude-sessions.ts";
 import { claudeProjectDir, claudeStoreOf, claudeTranscriptFile, hintedClaudeSource, processClaudeProjectName } from "../agents/claude/claude-store.ts";
@@ -14,6 +14,7 @@ import { claudeProcesses } from "../agents/claude/transcript-claude.ts";
 import { resumedAgyRecord } from "../agents/agy/agy-resume-evidence.ts";
 import { defaultCodexHome, paneProcessStore } from "../agents/codex/codex-home.ts";
 import { codexProcessesOf, ownServerRollout, readHeldRollouts } from "../agents/codex/codex-processes.ts";
+import { kiroCodexProcess } from "../agents/codex/kiro-terminal.ts";
 import { remoteServer } from "../agents/codex/codex-remote-server.ts";
 import { reportedRollout } from "../agents/codex/codex-thread-owners.ts";
 import { recentProcessTable } from "../agents/common/agent-processes.ts";
@@ -225,6 +226,12 @@ export const omoIn: Owner = async ({ folder, shell, processes }) => {
   const all = (process.platform === "win32" ? withOmoDescendants(seen, await recentProcessTable(), processAlive) : seen)?.process_info?.foreground_processes ?? [];
   // most panes have only a shell there, which is none
   return all.some((one) => !POSIX_SHELL_NAME.test(basename(one.argv?.[0] ?? "")) && omoProcessIdentity(one, folder, userHome(), undefined, undefined, true)) ? "omo" : undefined;
+};
+
+/** Kiro's shell integration on a Mac runs the shell in a terminal of its own: the Codex that is in front there. */
+export const kiroInner = (find = kiroCodexProcess): Inner => async (shell, front) => {
+  const codex = await find({ ...foreground("", { folder: "", processes: front, session: null }), shell_pid: shell });
+  return codex ? [{ pid: codex.pid, argv: codex.argv }] : undefined;
 };
 
 /** A missing reader leaves the decision to the program's own integration. */

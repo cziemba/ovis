@@ -49,6 +49,8 @@ const P_COMM_OFFSET = 243;
 const P_COMM_SIZE = 17;
 const E_PPID_OFFSET = 560;
 const E_PGID_OFFSET = 564;
+/** e_tpgid, right behind the device: the group that has the terminal now */
+const E_TPGID_OFFSET = 576;
 const GROUP_MAX = 256;
 
 function procEntry(answer: Uint8Array, at: number): { pid: number; parent: number; group: number; name: string } {
@@ -67,6 +69,13 @@ function procEntry(answer: Uint8Array, at: number): { pid: number; parent: numbe
 export function darwinParent(pid: number, read: (pid: number) => Uint8Array | null = kinfoProc): number | null {
   const own = read(pid);
   return own === null || own.byteLength < KINFO_PROC_SIZE ? null : procEntry(own, 0).parent;
+}
+
+/** Since when a process runs, in ms, its group, and the group that has its terminal now: one in front is in that. All of it from one record, as the next one may be of another process. */
+export function darwinJob(pid: number, read: (pid: number) => Uint8Array | null = kinfoProc): { startedAt: number; group: number; front: number } | null {
+  const answer = read(pid), started = answer && procStartTime(answer);
+  if (!answer || !started || answer.byteLength < KINFO_PROC_SIZE) return null;
+  return { startedAt: Number(started / 1000n), group: procEntry(answer, 0).group, front: new DataView(answer.buffer, answer.byteOffset, answer.byteLength).getInt32(E_TPGID_OFFSET, true) };
 }
 
 /** sysctl CTL_KERN, KERN_PROC, KERN_PROC_PGRP */

@@ -56,7 +56,7 @@ export function telling(kind: Runtime["kind"], panes: readonly Told[], folder = 
       default: throw new Error(`Nobody asks for ${method}`);
     }
   };
-  const terminal = (at: number) => { const { told, commands: [argv], title } = panes[at]!; return { address: ids[at], state: "live", cwd: folder, title: title ?? null, turn: 1, labels: {}, records: {}, status: told === null ? null : { app: told, state: does(at) }, status_ms: told === null ? null : 1, cols: 80, rows: 24, foreground: argv ? { name: called(argv), pid: pidOf(at), cwd: folder, argv } : null }; };
+  const terminal = (at: number) => { const { told, commands: [argv], title } = panes[at]!; return { address: ids[at], state: "live", cwd: folder, title: title ?? null, turn: 1, labels: {}, records: {}, status: told === null ? null : { app: told, state: does(at) }, status_ms: told === null ? null : 1, cols: 80, rows: 24, pid: panes[at]!.shell ?? null, foreground: argv ? { name: called(argv), pid: pidOf(at), cwd: folder, argv } : null }; };
   const core = (method: string, at: number): object => method === "terminal.list" ? { terminals: ids.map((_, at) => terminal(at)) } : method === "terminal.get" ? terminal(at) : method === "doc.get" ? { version: 0 } : { version: "0.1.23", holders: [] };
   const server = Bun.listen({ unix: socket, socket: { data(connection, line) {
     const { id, method, params = {} } = JSON.parse(line.toString()) as { id: string; method: string; params?: { pane_id?: string; target?: string; terminal?: string; text?: string; keys?: string[] } };

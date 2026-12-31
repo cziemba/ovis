@@ -10,7 +10,7 @@ import { Refusal } from "./ask.ts";
 import { EXEC_SECONDS, type Line, lineTo, type Machine, ownLine } from "./core-line.ts";
 import { Holds, UNWATCHED } from "./core-hold.ts";
 import { coreTerminal } from "./core-terminal.ts";
-import { type Found, folderName, Homes, pasted, type Reading, type Running, type Runtime, type State } from "./runtime.ts";
+import { type Found, folderName, Homes, type Inner, pasted, type Reading, type Running, type Runtime, type State } from "./runtime.ts";
 import { type Untold, Untolds } from "./untold.ts";
 import { worktreesOf } from "./worktrees.ts";
 
@@ -190,8 +190,8 @@ async function hiddenIn(shell: number | null | undefined): Promise<{ folder?: st
 
 const Ran = z.object({ code: z.nullish(z.number()), stdout: z.string(), timed_out: z.boolean(), truncated: z.boolean() });
 
-/** herdr-core, over its socket. `env`: what a shell started here gets over the core's own environment, which is that of whoever started it. `machine`: another one, which this core reaches, is shown in place of this PC. `heard`: when a holder died last, by whoever listens all the while: a terminal that is kept has a shell again soon after, and says nothing of it. `sizes`: the file that keeps the size of those nobody looks at. */
-export function core(socket: string, env: () => Promise<Record<string, string>> = async () => ({}), machine: Machine | null = null, heard = (): number => 0, sizes: string | null = null): Runtime {
+/** herdr-core, over its socket. `env`: what a shell started here gets over the core's own environment, which is that of whoever started it. `machine`: another one, which this core reaches, is shown in place of this PC. `heard`: when a holder died last, by whoever listens all the while: a terminal that is kept has a shell again soon after, and says nothing of it. `sizes`: the file that keeps the size of those nobody looks at. `inner`: the host's look behind a program that has a terminal of its own. */
+export function core(socket: string, env: () => Promise<Record<string, string>> = async () => ({}), machine: Machine | null = null, heard = (): number => 0, sizes: string | null = null, inner?: Inner): Runtime {
   const { ask, placeOf }: Line = machine ? lineTo(socket, machine) : ownLine(socket);
   let first: FirstTurns = new Map();
   const places = new Homes(), holds = new Holds(socket, sizes), untolds = new Untolds();
@@ -207,11 +207,16 @@ export function core(socket: string, env: () => Promise<Record<string, string>> 
     // the same loss is heard of a little later than it was written down
     return heard() - lost > 5_000 ? heard() : lost;
   };
+  /** With whoever is in front behind a program that has a terminal of its own. One of another machine is no process here. */
+  const behind = async <One extends Terminal>(one: One): Promise<One> => {
+    const { address, foreground, pid = null } = one, isHere = !machine && !address.includes("/"), [front] = isHere && foreground?.pid && await inner?.(pid, [{ pid: foreground.pid, argv: foreground.argv ?? [] }]) || [];
+    return front ? { ...one, foreground: { ...foreground!, ...front } } : one;
+  };
   const look = async (): Promise<Seen> => {
     // the documents before the terminals: so none is missing that whoever wrote them had
     const [app, own] = await Promise.all(["herdr-app", "ovis-layout"].map(async (name) => Document.parse(await ask("doc.get", { name }))));
     const terminals = await Promise.all(Terminals.parse(await ask("terminal.list")).terminals.map(async (one) =>
-      one.status && !one.foreground && !machine ? { ...one, foreground: { cwd: (await hiddenIn(one.pid)).folder } } : one));
+      one.status && !one.foreground && !machine ? { ...one, foreground: { cwd: (await hiddenIn(one.pid)).folder } } : behind(one)));
     holds.back(terminals.map(({ address, cols: columns, rows, created_ms }) => ({ terminal: placeOf(address), columns, rows, made: created_ms ?? 0 })));
     first = new Map(terminals.map(({ address, turn }) => [address, first.get(address) ?? turn ?? 0]));
     const shown = new Set(terminals.filter(isShown).map(({ address }) => address));
@@ -244,7 +249,7 @@ export function core(socket: string, env: () => Promise<Record<string, string>> 
       return await worktreesOf(workspace, workspaces);
     },
     change: (change, access) => changeCore((method, params) => ask(method, params, access), async () => { const now = await look(); access?.throwIfAborted(); return now; }, env, change, machine === null),
-    state: async (pane) => stateOf(await single(pane), first, untolds),
+    state: async (pane) => stateOf(await behind(await single(pane)), first, untolds),
     screen: async (pane) => (await attached(pane)).screen,
     async history(terminal, lines) {
       // a program on the alternate screen keeps its own: herdr-core would turn its wheel to read it, in front of whoever looks
@@ -262,7 +267,7 @@ export function core(socket: string, env: () => Promise<Record<string, string>> 
       });
     },
     async running(pane) {
-      const { cwd, foreground, pid } = await single(pane), { folder, front } = foreground?.pid ? { folder: foreground.cwd, front: { pid: foreground.pid, argv: foreground.argv ?? [] } } : await hiddenIn(machine ? null : pid);
+      const { cwd, foreground, pid } = await behind(await single(pane)), { folder, front } = foreground?.pid ? { folder: foreground.cwd, front: { pid: foreground.pid, argv: foreground.argv ?? [] } } : await hiddenIn(machine ? null : pid);
       return { folder: folder || cwd, session: null, processes: front ? [front] : [] };
     },
     async open(pane, wanted) {

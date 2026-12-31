@@ -61,6 +61,9 @@ export interface Running {
 /** Which agent has a pane though no command there says so, as only the host can find out: by what a program notes of itself, or by what runs below the `shell`, where the runtime names that alone. */
 export type Owner = (pane: { folder: string; shell: number | null; processes: Running["processes"] }) => Promise<string | undefined>;
 
+/** What is in front behind a program that gives the pane's `shell` a terminal of its own, as only the host can find out: the runtime sees that program alone in `front`. undefined where there is none, or nobody behind it that is known. */
+export type Inner = (shell: number | null, front: Running["processes"]) => Promise<Running["processes"] | undefined>;
+
 /** The program that owns the terminals: herdr 1 (herdr.ts) or herdr-core (core.ts). Nothing else in next/ knows which. */
 export interface AgyDisplay {
   path: string;

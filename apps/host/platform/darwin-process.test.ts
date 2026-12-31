@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { darwinParent, darwinStartTime, darwinTerminal, procTerminalDevice } from "./darwin-process.ts";
+import { darwinJob, darwinParent, darwinStartTime, darwinTerminal, procTerminalDevice } from "./darwin-process.ts";
 
 /** A 648-byte kinfo_proc that started at `seconds` (plus `micros`) on terminal device `device`. */
 function kinfo(seconds: number, micros: number, device: number): Uint8Array {
@@ -44,6 +44,34 @@ describe("macOS kernel process record", () => {
     expect(asked).toEqual([42]);
     expect(darwinParent(42, () => record.subarray(0, 647))).toBeNull();
     expect(darwinParent(42, () => null)).toBeNull();
+  });
+
+  it("reads a job and the one that has the terminal from one record, and none from a missing or short one", () => {
+    const record = kinfo(1_793_000_000, 250_000, 1), view = new DataView(record.buffer);
+    view.setInt32(564, 42, true);
+    view.setInt32(576, 4242, true);
+    const asked: number[] = [];
+    expect(darwinJob(42, (pid) => { asked.push(pid); return record; })).toEqual({ startedAt: 1_793_000_000_250, group: 42, front: 4242 });
+    expect(asked).toEqual([42]);
+    for (const none of [record.subarray(0, 647), kinfo(0, 0, 1), null]) expect(darwinJob(42, () => none)).toBeNull();
+  });
+
+  it.skipIf(process.platform !== "darwin")("tells the job of a process, and which one has the terminal, as `ps` does", async () => {
+    // one job behind, and one in front
+    const shell = Bun.spawn(["/bin/bash", "-c", "set -m; sleep 61 & sleep 60; :"], { terminal: { cols: 80, rows: 24 } });
+    const told = (): number[][] => Bun.spawnSync(["/bin/ps", "-axo", "pid=,ppid=,pgid=,tpgid="]).stdout.toString().split("\n").map((line) => line.trim().split(/\s+/).map(Number)).filter(([, parent]) => parent === shell.pid);
+    let jobs = told();
+    try {
+      for (let tries = 0; tries < 200 && !(jobs.length === 2 && jobs.some(([, , group, front]) => group === front)); tries++) { await Bun.sleep(50); jobs = told(); }
+      const now = jobs.map(([pid]) => darwinJob(pid!));
+      expect(now.map((job) => [job?.group, job?.front])).toEqual(jobs.map(([, , group, front]) => [group, front]));
+      expect([now.length, now.filter((job) => job?.group === job?.front).length]).toEqual([2, 1]);
+      expect(darwinJob(shell.pid)?.startedAt).toBe(Number(darwinStartTime(shell.pid)! / 1000n));
+    } finally {
+      for (const [pid] of jobs) try { process.kill(pid!, "SIGKILL"); } catch { /* it has ended */ }
+      shell.kill("SIGKILL");
+      await shell.exited;
+    }
   });
 
   it.skipIf(process.platform !== "darwin")("reads this process as its child's parent, and none for a missing process", async () => {

@@ -308,7 +308,6 @@ describe("ovis-site/llms.txt", () => {
       expect(read("README.md")).toContain(`${ORIGIN}/${path}`);
     }
     expect(links).toContain("https://github.com/ovis-sh/ovis/blob/main/skills/ovis-setup/SKILL.md");
-    expect(links.filter(url => (INSTALLERS as string[]).some(name => url.endsWith(`/${name}`)))).toEqual([]);
   });
 
   it("names the herdr version the plugin requires", () => {

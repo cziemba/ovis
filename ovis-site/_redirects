@@ -4,19 +4,17 @@
 # on ovis.sh/demo/.
 /install.sh https://herdrweb.dev/install.sh 302
 /install.ps1 https://herdrweb.dev/install.ps1 302
-# Legacy links from before the desktop app. The old Ovis.dmg ran on both Mac CPUs and a redirect
-# cannot tell them apart, so it opens the home page, whose download button picks the Mac's build.
+# The desktop app's installers. No release has the app for now, so their addresses open the home page,
+# which says how to install Ovis.
 /Ovis.dmg / 302
-/Ovis.exe https://github.com/ovis-sh/ovis/releases/latest/download/Ovis-win-x64.exe 302
-# The desktop app: the newest release's build for each OS and CPU (.github/workflows/release.yml
-# attaches them under these names).
-/Ovis-mac-arm64.dmg https://github.com/ovis-sh/ovis/releases/latest/download/Ovis-mac-arm64.dmg 302
-/Ovis-win-x64.exe https://github.com/ovis-sh/ovis/releases/latest/download/Ovis-win-x64.exe 302
-/Ovis-mac-x64.dmg https://github.com/ovis-sh/ovis/releases/latest/download/Ovis-mac-x64.dmg 302
-/Ovis-linux-x64.deb https://github.com/ovis-sh/ovis/releases/latest/download/Ovis-linux-x64.deb 302
-/Ovis-linux-arm64.deb https://github.com/ovis-sh/ovis/releases/latest/download/Ovis-linux-arm64.deb 302
-/Ovis-linux-x64.AppImage https://github.com/ovis-sh/ovis/releases/latest/download/Ovis-linux-x64.AppImage 302
-/Ovis-linux-arm64.AppImage https://github.com/ovis-sh/ovis/releases/latest/download/Ovis-linux-arm64.AppImage 302
+/Ovis.exe / 302
+/Ovis-mac-arm64.dmg / 302
+/Ovis-mac-x64.dmg / 302
+/Ovis-win-x64.exe / 302
+/Ovis-linux-x64.deb / 302
+/Ovis-linux-arm64.deb / 302
+/Ovis-linux-x64.AppImage / 302
+/Ovis-linux-arm64.AppImage / 302
 # Addresses people guess for the docs, which live in the repository.
 /docs https://github.com/ovis-sh/ovis/blob/main/docs/guide.md 302
 /docs/* https://github.com/ovis-sh/ovis/blob/main/docs/guide.md 302

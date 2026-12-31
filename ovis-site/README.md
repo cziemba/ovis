@@ -84,22 +84,15 @@ A preview deploy serves it too, so a pull request can check `/demo/` on its prev
   in `BETA_LINKS` there (the TestFlight public link). Its Android section is the app's Google Play
   page behind Google's own "Get it on Google Play" badge (`assets/google-play/`, one per language,
   from Google's Partner Marketing Hub, unmodified), with a quarter of its height clear around it
-  and Google's trademark line under the page, as Google's badge guidelines ask. Its Mac tile downloads the desktop app's beta
-  (`Ovis-mac-arm64.dmg` of the `desktop-beta` prerelease, Apple silicon only, as
-  `.github/workflows/beta.yml` builds it). Its Windows tile downloads the desktop app
-  (`Ovis-win-x64.exe`), with the install command as a second way; the home page's download button
-  (`assets/platform.js`) gives the desktop app as well.
-  On a Mac and on Linux that button downloads the desktop app for the visitor's CPU
-  (`Ovis-mac-<arm64|x64>.dmg`, `Ovis-linux-<x64|arm64>.deb`), handed to the newest release by
-  `_redirects`; the `.dl-alt` line under each download row offers the other build (the Intel
-  Mac's, or the AppImages for Linux beyond Debian and Ubuntu; on Windows, how to get past
-  SmartScreen while the desktop app is not code-signed). The install command stays a second
-  way in the download row.
-  Right under each row, the `.dl-version` line names that newest release and its day, with a
+  and Google's trademark line under the page, as Google's badge guidelines ask. Its tiles for a
+  computer copy the install command.
+  The home page's button (`assets/platform.js`) copies the install command for the visitor's
+  computer, shows it under the row and says where to run it. On a phone it opens the store.
+  Right under that, the `.dl-version` line names the newest release and its day, with a
   "What's new" link to its notes: `assets/platform.js` reads it from GitHub's
-  `releases/latest` (the release `releases/latest/download/` hands out), and shows nothing when
-  that answer does not come, when that release lacks one of the installers the rows link
-  (`INSTALLERS` there), or on a phone, whose button opens the store instead.
+  `releases/latest`, and shows nothing when that answer does not come, or on a phone.
+  No release has the desktop app for now: the FAQ says so, and `_redirects` leads the addresses of
+  its installers to the home page.
   The sections carry `id="iphone"` and `id="android"`; the home page's FAQ links to `/beta/#iphone`
   for the TestFlight test. Its App Store and Google Play icons, and the download button on an
   iPhone or an Android phone (`assets/platform.js`), link straight to the app's App Store and
@@ -119,4 +112,4 @@ A preview deploy serves it too, so a pull request can check `/demo/` on its prev
 - `assets/og-icon.png` is the link preview every page names (1200×630 PNG: the app icon, large, above
   the name, like an app's store page, so it still reads at a phone's card size). Remake it when the hero or the screenshots change.
 - The Geist font in `assets/fonts/` is under the SIL Open Font License (`assets/fonts/LICENSE`).
-- The icon and logo are the app's (`apps/desktop/assets/`, `apps/mobile/web/ovis-logo.png`).
+- The icon and logo are the app's (`apps/web/brand/`, `apps/mobile/web/ovis-logo.png`).

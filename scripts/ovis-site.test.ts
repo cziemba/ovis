@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { BETA_LINKS } from "../ovis-site/assets/beta.js";
-import { INSTALLERS } from "../ovis-site/assets/platform.js";
 import { fail, files, read, repo } from "./source-scan.ts";
 
 const ORIGIN = "https://ovis.sh";
@@ -145,10 +144,12 @@ describe("ovis.sh beta page", () => {
       `${HOME} and ovis-site/assets/platform.js link to these sections of the beta page: give each beta page an element with that id, or change the links:`);
   });
 
-  it("downloads the desktop app's beta on a Mac, not the older Mac app", () => {
-    const beta = "https://github.com/ovis-sh/ovis/releases/download/desktop-beta/Ovis-mac-arm64.dmg";
-    fail(BETA_PAGES.filter((file) => !html(file).includes(`<a href="${beta}">`) || html(file).includes("https://ovis.sh/Ovis.dmg")),
-      `The beta pages' Mac tile downloads the desktop app's beta (${beta}), not the older Ovis.dmg:`);
+  it("gives each computer the command that installs Ovis on it", () => {
+    const commands = { Mac: "curl -fsSL https://ovis.sh/install.sh | sh", Windows: "irm https://ovis.sh/install.ps1 | iex", Linux: "curl -fsSL https://ovis.sh/install.sh | sh" };
+    fail(BETA_PAGES.flatMap((file) => Object.entries(commands).flatMap(([name, command]) => {
+      const tile = html(file).split("\n").find((line) => line.includes(`<strong>${name}</strong>`)) ?? "";
+      return tile.includes(`data-copy="${command}"`) && tile.includes(`<code>${command}</code>`) ? [] : [`${file}: the ${name} tile`];
+    })), "Each beta page's tile for a computer copies its install command and shows it:");
   });
 });
 
@@ -334,32 +335,19 @@ describe("ovis-site/_redirects", () => {
   });
 });
 
-describe("ovis.sh download links", () => {
-  const installers = INSTALLERS as string[];
-  const rules = new Map(read("ovis-site/_redirects").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.trim().split(/\s+/) as [string, string]));
-  const sources = [...PAGES, "ovis-site/assets/platform.js", "README.md", "README.ko.md", "README.ja.md", "README.zh-CN.md"];
-  const linked = new Map<string, string>();
-  for (const file of sources) for (const [, name] of read(file).matchAll(/https:\/\/ovis\.sh\/(Ovis[\w.${}-]*\.(?:dmg|exe|deb|AppImage))\b/g)) linked.set(name!, file);
-
-  it("link only files a release attaches, each through a rule to the newest release", () => {
-    const names = [...linked.keys()].flatMap((name) => name.includes("${") ? ["x64", "arm64"].map((cpu) => name.replace(/\$\{\w+\}/, cpu)) : [name]);
-    fail(names.flatMap((name) => [
-      ...(installers.includes(name) ? [] : [`${name} (${linked.get(name) ?? "platform.js"}): not in INSTALLERS (ovis-site/assets/platform.js)`]),
-      ...(rules.get(`/${name}`) === `https://github.com/ovis-sh/ovis/releases/latest/download/${name}` ? [] : [`${name}: no rule /${name} -> releases/latest/download/${name} in ovis-site/_redirects`]),
-    ]), "Download links must name a file the release uploads, under the same name, through ovis-site/_redirects:");
+describe("the desktop app, which no release has for now", () => {
+  it("is offered on no page and in no README", () => {
+    const offer = /https:\/\/(?:ovis\.sh\/Ovis[\w.${}-]*\.(?:dmg|exe|deb|AppImage)|github\.com\/ovis-sh\/ovis\/releases\/(?:latest\/)?download\/[^"'\s)]*Ovis-(?:mac|win|linux)[\w.-]*)/g;
+    const sources = [...PAGES, "ovis-site/assets/platform.js", "ovis-site/llms.txt", "README.md", "README.ko.md", "README.ja.md", "README.zh-CN.md"];
+    fail(sources.flatMap((file) => [...read(file).matchAll(offer)].map(([url]) => `${file}: ${url}`)),
+      "No release has the desktop app's installers for now, so these links end in a 404 or hand out an old version:");
   });
 
-  it("offer every installer the desktop app ships", () => {
-    fail(installers.filter((name) => !rules.has(`/${name}`)).map((name) => `${name}: no rule in ovis-site/_redirects`), "Give each desktop installer the release uploads an ovis.sh address in ovis-site/_redirects:");
-  });
-
-  it("redirect legacy Ovis.dmg to the home page, which picks the Mac's build, and Ovis.exe to the Windows installer", () => {
-    const legacy: Array<[string, string]> = [
-      ["/Ovis.dmg", "/"],
-      ["/Ovis.exe", "https://github.com/ovis-sh/ovis/releases/latest/download/Ovis-win-x64.exe"],
-    ];
-    fail(legacy.filter(([from, to]) => rules.get(from) !== to).map(([from, to]) => `${from}: points at ${rules.get(from) ?? "nothing"}, not ${to}`),
-      "Keep legacy /Ovis.dmg on the home page (the old dmg ran on both Mac CPUs) and /Ovis.exe on the newest Windows installer in ovis-site/_redirects:");
+  it("has every address its installers had lead to the home page", () => {
+    const rules = new Map(read("ovis-site/_redirects").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.trim().split(/\s+/) as [string, string]));
+    const names = ["Ovis.dmg", "Ovis.exe", "Ovis-mac-arm64.dmg", "Ovis-mac-x64.dmg", "Ovis-win-x64.exe", "Ovis-linux-x64.deb", "Ovis-linux-arm64.deb", "Ovis-linux-x64.AppImage", "Ovis-linux-arm64.AppImage"];
+    fail(names.filter((name) => rules.get(`/${name}`) !== "/").map((name) => `/${name}: ${rules.get(`/${name}`) ?? "no rule"}`),
+      "Links to the installers are out in the world: keep each on the home page in ovis-site/_redirects:");
   });
 });
 

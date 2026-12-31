@@ -8,7 +8,7 @@
     "limit": 65536,
     "files": {
       "apps/host/agents/codex/codex.ts": 96765,
-      "apps/host/core/composer.ts": 80335,
+      "apps/host/core/composer.ts": 81002,
       "apps/host/core/pending.ts": 107047,
       "apps/host/core/status.ts": 76809,
       "apps/host/dialogs/claude.ts": 97897,

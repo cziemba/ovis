@@ -167,7 +167,6 @@
   "packages/mux/relay-mux-engine.ts": 2,
   "packages/mux/relay-mux.ts": 4,
   "packages/mux/relay-resume.test.ts": 2,
-  "packages/protocol/conversation-search.test.ts": 1,
   "packages/protocol/fileUri.ts": 2,
   "packages/protocol/herdr-keys.ts": 1,
   "packages/protocol/input-row.ts": 2,
